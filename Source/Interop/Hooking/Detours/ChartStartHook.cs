@@ -6,50 +6,50 @@ namespace InFalsusChartLoader
 {
     internal static unsafe partial class Hooks
     {
-        /// <summary>`GameScene._rk` — the game hands play over to the running chart.</summary>
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-        private delegate IntPtr RkFn(IntPtr self, IntPtr methodInfo);
+        private delegate IntPtr ChartStartFn(IntPtr self, IntPtr methodInfo);
 
-        private static NativeHook<RkFn> _rk;
-        private static RkFn _rkTramp;
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate void GameEndFn(IntPtr self, IntPtr methodInfo);
+
+        private static NativeHook<ChartStartFn> _chartStart;
+        private static ChartStartFn _chartStartTramp;
+        private static NativeHook<GameEndFn> _gameEnd;
+        private static GameEndFn _gameEndTramp;
 
         private static bool InstallChartStart()
         {
-            IntPtr target = MethodResolver.ByName("GameScene", "_rk");
+            GameSchema.EnsureInitialized();
+            IntPtr target = GameSchema.CodeOf(GameSchema.GameSceneStartChart);
             return target != IntPtr.Zero &&
                    Attach(Hook.ChartStart, target,
-                          (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr>)&RkDetour,
-                          out _rk, out _rkTramp);
+                          (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr>)&ChartStartDetour,
+                          out _chartStart, out _chartStartTramp);
         }
 
-        private static void DetachChartStart() => Detach(ref _rk, ref _rkTramp);
-
-        /// <summary>`GameScene.OnDestroy` — the run is over.</summary>
-        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-        private delegate void EndFn(IntPtr self, IntPtr methodInfo);
-
-        private static NativeHook<EndFn> _end;
-        private static EndFn _endTramp;
+        private static void DetachChartStart() => Detach(ref _chartStart, ref _chartStartTramp);
 
         private static bool InstallGameEnd()
         {
-            IntPtr target = MethodResolver.ByRuntime("GameScene", "OnDestroy");
+            GameSchema.EnsureInitialized();
+            IntPtr target = GameSchema.CodeOf(GameSchema.GameSceneOnDestroy);
             return target != IntPtr.Zero &&
                    Attach(Hook.GameEnd, target,
-                          (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, void>)&EndDetour,
-                          out _end, out _endTramp);
+                          (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, void>)&GameEndDetour,
+                          out _gameEnd, out _gameEndTramp);
         }
 
-        private static void DetachGameEnd() => Detach(ref _end, ref _endTramp);
+        private static void DetachGameEnd() => Detach(ref _gameEnd, ref _gameEndTramp);
 
         [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
-        private static void EndDetour(IntPtr self, IntPtr methodInfo)
+        private static void GameEndDetour(IntPtr self, IntPtr methodInfo)
         {
-            _endTramp(self, methodInfo);
+            _gameEndTramp(self, methodInfo);
 
             try
             {
                 VideoBackground.Stop();
+                ReleaseBackgroundClone();
             }
             catch (Exception e)
             {
@@ -59,31 +59,16 @@ namespace InFalsusChartLoader
             Playing = false;
         }
 
-        private static IntPtr _gameSceneClass;
-        private static int _gameSceneField = Offsets.Unresolved;
-
-        /// <summary>Whether the game still has a live <c>GameScene</c> singleton.</summary>
+        /// <summary>Whether the game still has a live GameScene singleton.</summary>
         internal static bool GameSceneAlive()
         {
-            if (_gameSceneClass == IntPtr.Zero) _gameSceneClass = FieldResolver.ClassPointer("GameScene");
-            if (_gameSceneClass == IntPtr.Zero) return true;
-
-            if (_gameSceneField == Offsets.Unresolved)
-            {
-                _gameSceneField = FieldResolver.Lookup("GameScene", "_xn");
-                if (_gameSceneField < 0) _gameSceneField = -2;
-            }
-            if (_gameSceneField < 0) return true;
-
-            IntPtr statics = FieldResolver.Statics(_gameSceneClass);
-            if (statics == IntPtr.Zero) return true;
-
-            return JacketFactory.IsAlive(Memory.Ptr(statics + _gameSceneField));
+            GameSchema.EnsureInitialized();
+            if (GameSchema.GameSceneInstanceField == IntPtr.Zero) return true;
+            return JacketFactory.IsAlive(RuntimeOffsets.ReadStaticPtr(GameSchema.GameSceneInstanceField));
         }
 
-        /// <summary>Starts this mod's background clip with the chart.</summary>
         [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
-        private static IntPtr RkDetour(IntPtr self, IntPtr methodInfo)
+        private static IntPtr ChartStartDetour(IntPtr self, IntPtr methodInfo)
         {
 #if DEBUG
             ChartStarts++;
@@ -103,7 +88,7 @@ namespace InFalsusChartLoader
                 }
             }
 
-            return _rkTramp(self, methodInfo);
+            return _chartStartTramp(self, methodInfo);
         }
     }
 }

@@ -1,12 +1,12 @@
 using System;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using Il2CppInterop.Runtime;
 
 namespace InFalsusChartLoader
 {
     internal static unsafe partial class Hooks
     {
-        /// <summary>`HubScene._WK` — the hub's song counts and its random jacket.</summary>
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate void HubRefreshFn(IntPtr self, IntPtr methodInfo);
 
@@ -17,16 +17,13 @@ namespace InFalsusChartLoader
 
         private static bool InstallHub()
         {
-            IntPtr info = MethodResolver.MethodInfoByRuntime("HubScene", "_WK");
-            if (info == IntPtr.Zero || *(IntPtr*)info == IntPtr.Zero)
-            {
-                Diagnostics.Warn("HubScene._WK could not be found; the hub's song counts will not follow " +
-                                 "a reload");
-                return false;
-            }
+            GameSchema.EnsureInitialized();
+            IntPtr info = GameSchema.HubEnterMethod;
+            IntPtr target = GameSchema.CodeOf(info);
+            if (target == IntPtr.Zero) return false;
 
             _hubRefreshInfo = info;
-            return Attach(Hook.HubRefresh, *(IntPtr*)info,
+            return Attach(Hook.HubRefresh, target,
                           (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, void>)&HubRefreshDetour,
                           out _hubRefresh, out _hubRefreshTramp);
         }
@@ -42,21 +39,17 @@ namespace InFalsusChartLoader
         private static void HubRefreshDetour(IntPtr self, IntPtr methodInfo)
         {
             if (Memory.LooksLikeObject(self)) _hub = self;
-
             _hubRefreshTramp(self, methodInfo);
         }
 
-        /// <summary>Recomputes the hub's counts when the tables changed while it is on screen.</summary>
         internal static void RefreshHub()
         {
             if (_hubRefreshInfo == IntPtr.Zero || !JacketFactory.IsAlive(_hub)) return;
 
             IntPtr raised = IntPtr.Zero;
-            Il2CppInterop.Runtime.IL2CPP.il2cpp_runtime_invoke(_hubRefreshInfo, _hub, null, ref raised);
+            IL2CPP.il2cpp_runtime_invoke(_hubRefreshInfo, _hub, null, ref raised);
             if (raised != IntPtr.Zero)
                 Diagnostics.Error($"the hub's song counts could not be refreshed: {Raised.Text(raised)}");
-            else
-                Diagnostics.Info("probe: hub counts refreshed");
         }
     }
 }

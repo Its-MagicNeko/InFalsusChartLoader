@@ -3,10 +3,21 @@ using System.Collections.Generic;
 
 namespace InFalsusChartLoader
 {
-    /// <summary>Class lookup by name.</summary>
+    /// <summary>Class lookup by name and full class list.</summary>
     internal static unsafe class InteropTypeIndex
     {
         private static Dictionary<string, IntPtr> _lookup;
+        private static IntPtr[] _all;
+
+        /// <summary>All IL2CPP classes across loaded images.</summary>
+        internal static IntPtr[] AllClasses
+        {
+            get
+            {
+                Build();
+                return _all;
+            }
+        }
 
         /// <summary>Resolves a class by name.</summary>
         internal static bool Resolve(string typeName, out IntPtr klass)
@@ -22,14 +33,20 @@ namespace InFalsusChartLoader
             return true;
         }
 
+        /// <summary>Resolves a class by name without logging an error on miss.</summary>
+        internal static IntPtr ResolveOptional(string typeName)
+        {
+            Build();
+            return _lookup.TryGetValue(typeName, out IntPtr klass) ? klass : IntPtr.Zero;
+        }
+
         private static void Build()
         {
             if (_lookup != null) return;
 
             var lookup = new Dictionary<string, IntPtr>(StringComparer.Ordinal);
-#if DEBUG
-            int scanned = 0;
-#endif
+            var all = new List<IntPtr>(16384);
+
             IntPtr domain = Il2CppInterop.Runtime.IL2CPP.il2cpp_domain_get();
             uint assemblyCount = 0;
             IntPtr* assemblies = Il2CppInterop.Runtime.IL2CPP.il2cpp_domain_get_assemblies(domain, ref assemblyCount);
@@ -48,9 +65,7 @@ namespace InFalsusChartLoader
                     string name = Il2CppInterop.Runtime.IL2CPP.il2cpp_class_get_name_(klass);
                     if (string.IsNullOrEmpty(name)) continue;
 
-#if DEBUG
-                    scanned++;
-#endif
+                    all.Add(klass);
                     AddLookup(lookup, name, klass);
 
                     IntPtr declaring = Il2CppInterop.Runtime.IL2CPP.il2cpp_class_get_declaring_type(klass);
@@ -66,12 +81,12 @@ namespace InFalsusChartLoader
             }
 
 #if DEBUG
-            Diagnostics.Info($"indexed {scanned} interop types by name");
+            Diagnostics.Info($"indexed {all.Count} interop types");
 #endif
+            _all = all.ToArray();
             _lookup = lookup;
         }
 
-        /// <summary>Full name of a class.</summary>
         private static string FullName(IntPtr klass, string name, IntPtr declaring)
         {
             if (declaring != IntPtr.Zero)

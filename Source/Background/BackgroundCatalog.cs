@@ -144,7 +144,11 @@ namespace InFalsusChartLoader
             }
 
             Folders[info.BaseName] = info;
-            if (info.BackgroundPaths == null) return true;   // the game's own, by request
+            if (info.BackgroundPaths == null)
+            {
+                ByBase.Remove(info.BaseName);
+                return true;
+            }
 
             var entries = new Entry[ChartInfo.Difficulties];
             bool all = true;

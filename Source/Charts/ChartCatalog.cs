@@ -4,22 +4,18 @@ using System.IO;
 
 namespace InFalsusChartLoader
 {
-    /// <summary>The custom charts, keyed by the name the game requests them under.</summary>
+    /// <summary>Custom charts keyed by the base name the game requests.</summary>
     internal static unsafe class ChartCatalog
     {
         private const string Extension = ".spc";
 
-        /// <summary>Folders that imported, by base name. Ordinal: these are file names.</summary>
-        private static readonly Dictionary<string, ChartInfo> ByBase =
-            new Dictionary<string, ChartInfo>(StringComparer.Ordinal);
+        private static readonly Dictionary<string, ChartInfo> ByBase = new(StringComparer.Ordinal);
 
-        /// <summary>Registers a chart under the name the game will request.</summary>
         internal static void Adopt(ChartInfo info) => ByBase[info.BaseName] = info;
 
-        /// <summary>Drops every name, before a rebuilt model is adopted.</summary>
         internal static void Reset() => ByBase.Clear();
 
-        /// <summary>Answers a chart request; false when the name is not this mod's.</summary>
+        /// <summary>Answers a chart load request; returns false when the chart is not custom.</summary>
         internal static bool TryServe(IntPtr namePtr, IntPtr result)
         {
             string name = Memory.Text(namePtr, 128);
@@ -32,39 +28,33 @@ namespace InFalsusChartLoader
                 return false;
             }
 
-            string path = info.ChartPaths[difficulty];
-            string seed = info.ChartNames[difficulty];
-
+            IntPtr tuple = result + GameSchema.ChartResultTupleOffset;
             bool decoded = false;
-            try
+            if (!info.NoChart[difficulty] && !string.IsNullOrEmpty(info.ChartPaths[difficulty]))
             {
-                byte[] bytes = File.ReadAllBytes(path);
-                decoded = ChartCodec.TryDecode(bytes, seed, result, out string reason);
-                if (!decoded) Diagnostics.Error($"'{info.Name}' difficulty {difficulty}: {reason}");
-            }
-            catch (Exception e)
-            {
-                Diagnostics.Error($"'{info.Name}' difficulty {difficulty} could not be read: " +
-                                  Diagnostics.Describe(e));
+                string path = info.ChartPaths[difficulty];
+                string seed = info.ChartNames[difficulty];
+
+                try
+                {
+                    byte[] bytes = File.ReadAllBytes(path);
+                    decoded = ChartCodec.TryDecode(bytes, seed, tuple, out string reason);
+                    if (!decoded) Diagnostics.Error($"'{info.Name}' difficulty {difficulty}: {reason}");
+                }
+                catch (Exception e)
+                {
+                    Diagnostics.Error($"'{info.Name}' difficulty {difficulty} could not be read: " +
+                                      Diagnostics.Describe(e));
+                }
             }
 
-            if (!decoded && !ChartCodec.Empty(result)) return false;
+            if (!decoded && !ChartCodec.Empty(tuple)) return false;
 
-            int sourceText = SourceTextField();
-            if (sourceText >= 0) *(IntPtr*)(result + sourceText) = IntPtr.Zero;
+            if (GameSchema.ChartResultSourceTextOffset >= 0)
+                *(IntPtr*)(result + GameSchema.ChartResultSourceTextOffset) = IntPtr.Zero;
             return true;
         }
 
-        private static int _sourceTextField = int.MinValue;
-
-        /// <summary>The offset of the field <see cref="TryServe"/> clears.</summary>
-        private static int SourceTextField()
-        {
-            if (_sourceTextField == int.MinValue) _sourceTextField = FieldResolver.Field("_R", "_RC");
-            return _sourceTextField;
-        }
-
-        /// <summary>Splits a chart name into its base name and difficulty.</summary>
         private static bool Split(string name, out string baseName, out int difficulty)
         {
             baseName = null;

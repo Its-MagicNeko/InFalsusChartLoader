@@ -6,7 +6,7 @@ using System.Threading.Tasks;
 
 namespace InFalsusChartLoader
 {
-    /// <summary>Watches <c>Charts/</c> and rebuilds the custom songs when its files change.</summary>
+    /// <summary>Watches Charts/ and rebuilds custom songs and packs when files change.</summary>
     internal static class Reload
     {
         private const long IntervalMs = 250;
@@ -16,9 +16,8 @@ namespace InFalsusChartLoader
         private static volatile bool _dirty;
         private static long _readyAt;
         private static Dictionary<string, (long Ticks, long Length)> _mediaStamps =
-            new Dictionary<string, (long Ticks, long Length)>(StringComparer.OrdinalIgnoreCase);
+            new(StringComparer.OrdinalIgnoreCase);
 
-        /// <summary>Starts watching the folder the initial import used.</summary>
         internal static void Start(string root, List<ChartInfo> songs, List<PackManifest> packs)
         {
             Stop();
@@ -50,7 +49,6 @@ namespace InFalsusChartLoader
             }
         }
 
-        /// <summary>Stops watching the charts folder.</summary>
         internal static void Stop()
         {
             FileSystemWatcher watcher = _watcher;
@@ -67,7 +65,6 @@ namespace InFalsusChartLoader
             _dirty = true;
         }
 
-        /// <summary>Applies pending chart folder changes.</summary>
         internal static void Poll()
         {
             if (Hooks.Playing && !Hooks.GameSceneAlive()) Hooks.Playing = false;
@@ -82,7 +79,6 @@ namespace InFalsusChartLoader
             Apply(songData, packData);
         }
 
-        /// <summary>Rebuilds the model from disk and puts it into the live tables.</summary>
         private static void Apply(IntPtr songData, IntPtr packData)
         {
             try
@@ -90,17 +86,10 @@ namespace InFalsusChartLoader
 #if DEBUG
                 PackButtonProbe.Snapshot("reload begin");
 #endif
-                if (!StreamingAssets.Resolve())
-                {
-                    Diagnostics.Error("the game's asset manager is not ready; the charts were not reloaded");
-                    return;
-                }
-
                 List<IntPtr> retired = ForgetChangedPictures();
 
                 var skipped = new List<string>();
                 ChartLibrary.ImportResult imported = ChartLibrary.Import(_root, ModCore.Validate, skipped);
-                ModCore.BuildPictures(imported.Songs, imported.Packs);
                 List<ChartInfo> songs = imported.Songs;
                 foreach (string folder in skipped)
                     Diagnostics.Error($"'{folder}' was not loaded");
@@ -122,19 +111,14 @@ namespace InFalsusChartLoader
                     candidates.Add(info);
                 }
 
-                var preparedAudio = new AudioCodec.Prepared[candidates.Count];
+                var preparedAudio = new byte[candidates.Count][];
                 Parallel.For(0, candidates.Count, ModCore.ParallelOptions,
                     i => AudioCatalog.Prepare(candidates[i].SongPath, out preparedAudio[i], out _));
 
                 var oldSlots = new List<KeyValuePair<ushort, ChartInfo>>(SongCatalog.ById);
                 oldSlots.Sort((left, right) => left.Key.CompareTo(right.Key));
 
-                int validCount = 0;
-                for (int i = 0; i < preparedAudio.Length; i++)
-                    if (preparedAudio[i] != null) validCount++;
-                StreamingAssets.EnsureCapacity(validCount);
-
-                var final = new List<ChartInfo>(validCount);
+                var final = new List<ChartInfo>(candidates.Count);
                 for (int i = 0; i < candidates.Count; i++)
                 {
                     ChartInfo info = candidates[i];
@@ -146,17 +130,14 @@ namespace InFalsusChartLoader
                         final.Add(info);
                 }
 
-                int added = 0;
-                int removed = 0;
-                int updated = 0;
+                ModCore.BuildPictures(final, imported.Packs);
 
+                int added = 0, removed = 0, updated = 0;
                 var oldNames = new HashSet<string>(StringComparer.Ordinal);
-                foreach (KeyValuePair<ushort, ChartInfo> slot in oldSlots)
-                    oldNames.Add(slot.Value.BaseName);
+                foreach (KeyValuePair<ushort, ChartInfo> slot in oldSlots) oldNames.Add(slot.Value.BaseName);
 
                 var newNames = new HashSet<string>(StringComparer.Ordinal);
-                foreach (ChartInfo info in final)
-                    newNames.Add(info.BaseName);
+                foreach (ChartInfo info in final) newNames.Add(info.BaseName);
 
                 foreach (ChartInfo info in final)
                 {
@@ -203,6 +184,7 @@ namespace InFalsusChartLoader
                 foreach (IntPtr material in new HashSet<IntPtr>(retired))
                 {
                     if (livePictures.Contains(material)) continue;
+                    JacketCatalog.ForgetMaterial(material);
                     JacketFactory.Release(material);
                 }
 
@@ -223,7 +205,6 @@ namespace InFalsusChartLoader
             }
         }
 
-        /// <summary>Media file stamps for loaded songs and packs.</summary>
         private static Dictionary<string, (long Ticks, long Length)> StampMedia(
             List<ChartInfo> songs, List<PackManifest> packs)
         {
@@ -261,7 +242,6 @@ namespace InFalsusChartLoader
             }
         }
 
-        /// <summary>Drops cached pictures whose files changed, and answers what to release.</summary>
         private static List<IntPtr> ForgetChangedPictures()
         {
             var retired = new List<IntPtr>();

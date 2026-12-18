@@ -14,10 +14,10 @@ namespace InFalsusChartLoader
         private const string GamePrefix = "GAME-";
 
         /// <summary>`PackId.Invalid` — all songs.</summary>
-        private const ushort AllSongs = ushort.MaxValue;
+        private static ushort AllSongs => GameSchema.InvalidPackId;
 
         /// <summary>The `LAST` value that keeps the position on all songs.</summary>
-        private static readonly string AllKey = GamePrefix + AllSongs;
+        private static string AllKey => GamePrefix + AllSongs;
 
         private static PositionMap _map;
         private static IntPtr _formatter;
@@ -104,7 +104,17 @@ namespace InFalsusChartLoader
             if (!_map.TryGetValue(LastKey, out string key)) return false;
             if (key == AllKey) return true;
 
-            var identity = key == RootKey ? (true, string.Empty) : (false, key.Substring(PackPrefix.Length));
+            (bool, string) identity;
+            if (key == RootKey)
+                identity = (true, string.Empty);
+            else if (key.StartsWith(PackPrefix, StringComparison.Ordinal))
+                identity = (false, key.Substring(PackPrefix.Length));
+            else
+            {
+                pack = AllSongs;
+                _map[LastKey] = AllKey;
+                return true;
+            }
             if (!SongCatalog.PackIds.TryGetValue(identity, out pack))
             {
                 pack = AllSongs;
@@ -154,8 +164,7 @@ namespace InFalsusChartLoader
         /// <summary>`MemoryPackFormatterProvider.GetFormatter&lt;T&gt;()` — the formatter the game registered for a type.</summary>
         internal static IntPtr FormatterOf(IntPtr typeClass)
         {
-            IntPtr provider = Il2CppInterop.Runtime.IL2CPP.GetIl2CppClass("MemoryPack.dll", "MemoryPack",
-                                                                          "MemoryPackFormatterProvider");
+            IntPtr provider = InteropTypeIndex.ResolveOptional("MemoryPack.MemoryPackFormatterProvider");
             IntPtr definition = CustomResults.MethodOn(provider, "GetFormatter", 0, genericOnly: true);
             if (definition == IntPtr.Zero || typeClass == IntPtr.Zero) return IntPtr.Zero;
 

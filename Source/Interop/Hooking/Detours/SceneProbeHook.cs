@@ -1,35 +1,40 @@
 using System;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using Il2CppInterop.Runtime;
 
 namespace InFalsusChartLoader
 {
-    /// <summary>The play-gate and scene-switch probes.</summary>
+    /// <summary>Tracks live SongSelectScene and releases retired resources on scene switches.</summary>
     internal static unsafe partial class Hooks
     {
-        /// <summary>The song-select scene used by selection and reload.</summary>
         internal static IntPtr SongSelect;
 
 #if DEBUG
-        /// <summary>Play-gate calls and how many said yes.</summary>
         internal static long PlayGateCalls, PlayGateYes;
+        internal static long SceneSwitchCalls;
+        internal static int SceneSwitchLastState = int.MinValue;
+        internal static IntPtr SceneSwitchWait;
+        internal static string SceneSwitchWaitName;
 #endif
 
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate byte PlayGateFn(IntPtr self, IntPtr methodInfo);
 
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate byte MoveNextFn(IntPtr self, IntPtr methodInfo);
+
         private static NativeHook<PlayGateFn> _gate;
         private static PlayGateFn _gateTramp;
+        private static NativeHook<MoveNextFn> _moveNext;
+        private static MoveNextFn _moveNextTramp;
+        private static bool _releaseReported;
 
         private static bool InstallPlayGate()
         {
-            IntPtr target = MethodResolver.ByRuntime("SongSelectScene", "_sN");
-            if (target == IntPtr.Zero)
-            {
-                Diagnostics.Warn("SongSelectScene._sN could not be resolved; whether a song may be " +
-                                 "started will not be reported");
-                return false;
-            }
+            GameSchema.EnsureInitialized();
+            IntPtr target = GameSchema.CodeOf(GameSchema.SongSelectPlayGate);
+            if (target == IntPtr.Zero) return false;
 
             return Attach(Hook.PlayGate, target,
                           (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, byte>)&PlayGateDetour,
@@ -38,91 +43,23 @@ namespace InFalsusChartLoader
 
         private static void DetachPlayGate() => Detach(ref _gate, ref _gateTramp);
 
-        /// <summary>Answers exactly as the game would, and says what the answer was.</summary>
         [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
         private static byte PlayGateDetour(IntPtr self, IntPtr methodInfo)
         {
             byte answer = _gateTramp(self, methodInfo);
-
 #if DEBUG
             PlayGateCalls++;
             if (answer != 0) PlayGateYes++;
 #endif
             if (Memory.LooksLikeObject(self)) SongSelect = self;
-
-            Diagnostics.Info($"play gate: _sN -> {answer != 0}");
-
             return answer;
         }
 
-#if DEBUG
-        /// <summary>`CoreScene._CB.MoveNext` — the scene switch.</summary>
-        internal static long SceneSwitchCalls;
-        internal static int SceneSwitchLastState = int.MinValue;
-#endif
-
-        private static bool _releaseReported;
-
-        /// <summary>Says once that the audio a finished scene switch should have released is still held.</summary>
-        private static void ReleaseFailed(Exception e)
-        {
-            if (_releaseReported) return;
-            _releaseReported = true;
-            Diagnostics.Error("the audio a finished scene switch should have released could not be cleared: " +
-                              Diagnostics.Describe(e));
-        }
-
-#if DEBUG
-        /// <summary>The object the console switch is waiting on, and its class name.</summary>
-        internal static IntPtr SceneSwitchWait;
-        internal static string SceneSwitchWaitName;
-
-        /// <summary>The class of an object, by name, or null.</summary>
-        private static string ClassNameOf(IntPtr instance)
-        {
-            try
-            {
-                IntPtr klass = Il2CppInterop.Runtime.IL2CPP.il2cpp_object_get_class(instance);
-                if (klass == IntPtr.Zero) return null;
-                return Il2CppInterop.Runtime.IL2CPP.il2cpp_class_get_name_(klass);
-            }
-            catch (Exception)
-            {
-                return null;
-            }
-        }
-
-        /// <summary>The wait's progress when the switch is waiting on `_Ig`.</summary>
-        internal static string WaitProgress()
-        {
-            if (SceneSwitchWait == IntPtr.Zero) return null;
-            if (SceneSwitchWaitName != "_Ig") return SceneSwitchWaitName;
-
-            if (_igDoneByte == int.MinValue) _igDoneByte = FieldResolver.Field("_Ig", "_TwA");
-            if (_igDoneByte < 0) return SceneSwitchWaitName;    // reported where it was asked
-
-            return $"_Ig/+0x{_igDoneByte:X}={Memory.U8(SceneSwitchWait + _igDoneByte)}";
-        }
-
-        /// <summary>`_J._Ig._TwA` — the byte `keepWaiting` reads, asked once.</summary>
-        private static int _igDoneByte = int.MinValue;
-#endif
-
-        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-        private delegate byte MoveNextFn(IntPtr self, IntPtr methodInfo);
-
-        private static NativeHook<MoveNextFn> _moveNext;
-        private static MoveNextFn _moveNextTramp;
-
         private static bool InstallSceneSwitch()
         {
-            IntPtr target = MethodResolver.ByRuntime("_CB", "MoveNext");
-            if (target == IntPtr.Zero)
-            {
-                Diagnostics.Warn("CoreScene._CB.MoveNext could not be resolved; where the scene switch " +
-                                 "stops will not be reported");
-                return false;
-            }
+            GameSchema.EnsureInitialized();
+            IntPtr target = GameSchema.CodeOf(GameSchema.CoreSceneLoadMoveNext);
+            if (target == IntPtr.Zero) return false;
 
             return Attach(Hook.SceneSwitch, target,
                           (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, byte>)&MoveNextDetour,
@@ -131,7 +68,36 @@ namespace InFalsusChartLoader
 
         private static void DetachSceneSwitch() => Detach(ref _moveNext, ref _moveNextTramp);
 
-        /// <summary>Runs the step, then says which state it is now parked in.</summary>
+        private static void ReleaseFailed(Exception e)
+        {
+            if (_releaseReported) return;
+            _releaseReported = true;
+            Diagnostics.Error("retired resources could not be cleared after scene switch: " + Diagnostics.Describe(e));
+        }
+
+#if DEBUG
+        private static string ClassNameOf(IntPtr instance)
+        {
+            try
+            {
+                IntPtr klass = IL2CPP.il2cpp_object_get_class(instance);
+                return klass == IntPtr.Zero ? null : IL2CPP.il2cpp_class_get_name_(klass);
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
+
+        internal static string WaitProgress()
+        {
+            if (SceneSwitchWait == IntPtr.Zero) return null;
+            int doneOffset = GameSchema.ResolveWaitBoolOffset(SceneSwitchWait);
+            if (doneOffset < 0) return SceneSwitchWaitName;
+            return $"{SceneSwitchWaitName}/+0x{doneOffset:X}={Memory.U8(SceneSwitchWait + doneOffset)}";
+        }
+#endif
+
         [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
         private static byte MoveNextDetour(IntPtr self, IntPtr methodInfo)
         {
@@ -139,7 +105,6 @@ namespace InFalsusChartLoader
 #if DEBUG
             SceneSwitchCalls++;
 #endif
-
             if (more == 0)
             {
                 try { AudioCatalog.ReleaseRetired(); }
@@ -153,38 +118,34 @@ namespace InFalsusChartLoader
 #if DEBUG
             if (!Memory.LooksLikeObject(self)) return more;
 
-            int state = Memory.I32(self + StateField);
-            if (state != SceneSwitchLastState)
+            int stateOff = GameSchema.CoroutineStateOffset;
+            int currOff = GameSchema.CoroutineCurrentOffset;
+            if (stateOff >= 0)
             {
-                SceneSwitchLastState = state;
-                Diagnostics.Info($"scene switch: parked at state {state}{(more == 0 ? " (finished)" : "")}");
+                int state = Memory.I32(self + stateOff);
+                if (state != SceneSwitchLastState)
+                {
+                    SceneSwitchLastState = state;
+                    Diagnostics.Info($"scene switch: state {state}{(more == 0 ? " (finished)" : "")}");
+                }
             }
 
-            IntPtr current = more == 0 ? IntPtr.Zero : Memory.Ptr(self + CurrentField);
-            if (current == IntPtr.Zero)
+            if (currOff >= 0)
             {
-                SceneSwitchWait = IntPtr.Zero;
-                SceneSwitchWaitName = null;
+                IntPtr current = more == 0 ? IntPtr.Zero : Memory.Ptr(self + currOff);
+                if (current == IntPtr.Zero)
+                {
+                    SceneSwitchWait = IntPtr.Zero;
+                    SceneSwitchWaitName = null;
+                }
+                else if (current != SceneSwitchWait)
+                {
+                    SceneSwitchWait = current;
+                    SceneSwitchWaitName = ClassNameOf(current);
+                }
             }
-            else if (current != SceneSwitchWait)
-            {
-                SceneSwitchWait = current;
-                SceneSwitchWaitName = ClassNameOf(current);
-                Diagnostics.Info($"scene switch: waiting on {SceneSwitchWaitName ?? "(unnamed)"} " +
-                                 $"at 0x{current.ToInt64():X}");
-            }
-
 #endif
             return more;
         }
-
-#if DEBUG
-        /// <summary>`&lt;&gt;2__current` — the object a generated coroutine is yielding.</summary>
-        private const int CurrentField = Offsets.Runtime.Coroutine.Current;
-
-        /// <summary>`&lt;&gt;1__state` — a generated coroutine's state.</summary>
-        private const int StateField = Offsets.Runtime.Coroutine.State;
-#endif
-
     }
 }

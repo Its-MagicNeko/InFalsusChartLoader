@@ -6,7 +6,6 @@ namespace InFalsusChartLoader
 {
     internal static unsafe partial class Hooks
     {
-        /// <summary>`PackSelectScene.Awake` — the game builds its pack list, entries and card windows.</summary>
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate void PackListFn(IntPtr self, IntPtr methodInfo);
 
@@ -15,18 +14,19 @@ namespace InFalsusChartLoader
 
         private static bool InstallPackList()
         {
-            IntPtr info = MethodResolver.MethodInfoByRuntime("PackSelectScene", "Awake");
-            if (info == IntPtr.Zero || *(IntPtr*)info == IntPtr.Zero ||
-                Il2CppInterop.Runtime.IL2CPP.il2cpp_method_get_param_count(info) != 0)
+            GameSchema.EnsureInitialized();
+            IntPtr info = GameSchema.PackSelectAwake;
+            IntPtr target = GameSchema.CodeOf(info);
+            if (target == IntPtr.Zero)
             {
                 Diagnostics.Error(SongSelectRefresh.PackListUnavailable);
                 return false;
             }
 
-            bool ok = Attach(Hook.PackList, *(IntPtr*)info,
+            bool ok = Attach(Hook.PackList, target,
                              (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, void>)&PackListDetour,
                              out _packListHook, out _packListTramp);
-            PackScreenRebuild.Prepare(info);
+            PackScreenRebuild.Prepare();
             return ok;
         }
 
@@ -35,40 +35,15 @@ namespace InFalsusChartLoader
         [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
         private static void PackListDetour(IntPtr self, IntPtr methodInfo)
         {
-            Diagnostics.Info("probe: pack list detour begin");
-#if DEBUG
-            if (PackSetup.TryGetVisuals(out IntPtr dataAssets))
-            {
-                int field = FieldResolver.Field("PackSelectScene", "packSelectSceneAssets");
-                IntPtr sceneAssets = field >= 0 ? Memory.Ptr(self + field) : IntPtr.Zero;
-                Diagnostics.Info($"probe: pack assets data=0x{dataAssets.ToInt64():X} " +
-                                 $"scene=0x{sceneAssets.ToInt64():X}");
-            }
-
-#endif
             if (!Faulted && !PackSetup.SyncSceneVisuals(self))
             {
-                Diagnostics.Error("the scene's own visual rows could not be filled; the category layer " +
-                                  "was not built");
-                return;
-            }
-
-            if (PackScreenRebuild.InProgress)
-            {
-                _packListTramp(self, methodInfo);
-                if (!Faulted) PackScreenRebuild.SnapScrolls(self);
-                Diagnostics.Info("probe: pack list detour done (rebuild)");
+                Diagnostics.Error("the scene's own visual rows could not be filled; the category layer was not built");
                 return;
             }
 
             _packListTramp(self, methodInfo);
-            Diagnostics.Info("probe: pack list detour awake done");
-
-            if (!Faulted) SongSelectRefresh.NotePackScreenBuilt(SongCatalog.PackScreenSignature());
-            Diagnostics.Info("probe: pack list detour note done");
 
             if (!Faulted) PackScreenRebuild.SnapScrolls(self);
-            Diagnostics.Info("probe: pack list detour snap done");
         }
     }
 }

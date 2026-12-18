@@ -6,229 +6,219 @@ namespace InFalsusChartLoader
 {
     internal static unsafe partial class Hooks
     {
-        /// <summary>`SongData._apA` — the song's jacket reference.</summary>
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-        private delegate IntPtr ApAFn(IntPtr songData, IntPtr songInfo, byte large, IntPtr methodInfo);
+        private delegate IntPtr SongJacketFn(IntPtr songData, IntPtr songInfo, byte large, IntPtr methodInfo);
 
-        /// <summary>`_MIA<T>` — the non-blocking loader.</summary>
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-        private delegate IntPtr MiaFn(IntPtr owner, IntPtr releaser, IntPtr reference, byte forceReload,
-                                      IntPtr methodInfo);
+        private delegate IntPtr ChartJacketFn(IntPtr songData, IntPtr chartInfo, byte large, IntPtr methodInfo);
 
-        private static NativeHook<ApAFn> _apa;
-        private static ApAFn _apaTramp;
-        private static NativeHook<MiaFn> _mia;
-        private static MiaFn _miaTramp;
-
-        /// <summary>`SongData._ZOA` — the chart's jacket reference.</summary>
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-        private delegate IntPtr ZoaFn(IntPtr songData, IntPtr chartInfo, byte large, IntPtr methodInfo);
+        private delegate IntPtr ReleaserLoadReleasingFn(IntPtr owner, IntPtr* releaser, IntPtr reference,
+                                                        byte forceReload, IntPtr methodInfo);
 
-        /// <summary>`_LIA<T>` — the blocking loader.</summary>
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-        private delegate IntPtr LiaFn(IntPtr owner, IntPtr reference, IntPtr methodInfo);
+        private delegate IntPtr ReleaserLoadBlockingFn(IntPtr owner, IntPtr reference, IntPtr methodInfo);
 
-        private static NativeHook<ZoaFn> _zoa;
-        private static ZoaFn _zoaTramp;
-        private static NativeHook<LiaFn> _lia;
-        private static LiaFn _liaTramp;
-
-        /// <summary>`GameplayBackgrounds._UmA` — the in-play background reference.</summary>
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-        private delegate IntPtr UmaFn(IntPtr backgrounds, int background, IntPtr methodInfo);
+        private delegate IntPtr GameplayBackgroundFn(IntPtr backgrounds, int background, IntPtr methodInfo);
 
-        private static NativeHook<UmaFn> _uma;
-        private static UmaFn _umaTramp;
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate void AtlasBeginLoadFn(IntPtr atlas, IntPtr assetRef, IntPtr methodInfo);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate byte AtlasTryResolveFn(IntPtr atlas, IntPtr assetRef, byte block,
+                                                uint* handle, float* uv, IntPtr methodInfo);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate IntPtr AtlasGetTextureFn(IntPtr atlas, uint handle, IntPtr methodInfo);
+
+        private static NativeHook<SongJacketFn> _matBySong;
+        private static SongJacketFn _matBySongTramp;
+        private static NativeHook<ChartJacketFn> _matByChart;
+        private static ChartJacketFn _matByChartTramp;
+        private static NativeHook<SongJacketFn> _texBySong;
+        private static SongJacketFn _texBySongTramp;
+        private static NativeHook<ChartJacketFn> _texByChart;
+        private static ChartJacketFn _texByChartTramp;
+        private static NativeHook<ReleaserLoadReleasingFn> _loadReleasing;
+        private static ReleaserLoadReleasingFn _loadReleasingTramp;
+        private static NativeHook<ReleaserLoadBlockingFn> _loadBlocking;
+        private static ReleaserLoadBlockingFn _loadBlockingTramp;
+        private static NativeHook<GameplayBackgroundFn> _background;
+        private static GameplayBackgroundFn _backgroundTramp;
+        private static NativeHook<AtlasBeginLoadFn> _atlasBeginLoad;
+        private static AtlasBeginLoadFn _atlasBeginLoadTramp;
+        private static NativeHook<AtlasTryResolveFn> _atlasTryResolve;
+        private static AtlasTryResolveFn _atlasTryResolveTramp;
+        private static NativeHook<AtlasGetTextureFn> _atlasGetTexture;
+        private static AtlasGetTextureFn _atlasGetTextureTramp;
+
+        private static delegate* unmanaged[Cdecl]<IntPtr, IntPtr, void> _releaserReleaseFn;
+        private static IntPtr _releaserReleaseMethod;
+        private static IntPtr _lastBgClone;
+        private static bool _backgroundCloneFailed;
 
         private static bool InstallJacket()
         {
-            IntPtr reference = MethodResolver.ByName("SongData", "_apA");
-            if (reference == IntPtr.Zero) return false;
+            GameSchema.EnsureInitialized();
 
-            bool ok = Attach(Hook.JacketReference, reference,
-                             (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, byte, IntPtr, IntPtr>)&ApADetour,
-                             out _apa, out _apaTramp);
+            IntPtr matBySong = GameSchema.CodeOf(GameSchema.SongDataMatBySong);
+            if (matBySong == IntPtr.Zero) return false;
 
-            IntPtr load = MethodResolver.ByRuntime("AddressableHandleAutoReleaser", "_MIA");
-            if (load == IntPtr.Zero)
-            {
-                Diagnostics.Error("AddressableHandleAutoReleaser._MIA could not be found; custom " +
-                                  "jackets will not be substituted onto the song list");
-            }
+            bool ok = Attach(Hook.JacketReference, matBySong,
+                             (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, byte, IntPtr, IntPtr>)&MatBySongDetour,
+                             out _matBySong, out _matBySongTramp);
+
+            IntPtr loadRel = MethodResolver.CodeOf(GameSchema.ReleaserClass, GameSchema.ReleaserLoadReleasing, "Releaser.LoadReleasing");
+            if (loadRel != IntPtr.Zero)
+                ok &= Attach(Hook.JacketMaterial, loadRel,
+                             (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr*, IntPtr, byte, IntPtr, IntPtr>)&LoadReleasingDetour,
+                             out _loadReleasing, out _loadReleasingTramp);
             else
-            {
-#if DEBUG
-                Diagnostics.Info($"  the method's first words: {JacketFactory.Words(load, 4)}");
-#endif
-                ok &= Attach(Hook.JacketMaterial, load,
-                             (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, byte, IntPtr, IntPtr>)&MiaDetour,
-                             out _mia, out _miaTramp);
-            }
+                ok = false;
 
-            ok &= InstallChartReference();
-            ok &= InstallChartLoader();
+            _releaserReleaseMethod = GameSchema.ReleaserRelease;
+            _releaserReleaseFn = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr, void>)GameSchema.CodeOf(_releaserReleaseMethod);
 
-            ok &= InstallBackground();
+            IntPtr matByChart = GameSchema.CodeOf(GameSchema.SongDataMatByChart);
+            if (matByChart != IntPtr.Zero)
+                ok &= Attach(Hook.ChartReference, matByChart,
+                             (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, byte, IntPtr, IntPtr>)&MatByChartDetour,
+                             out _matByChart, out _matByChartTramp);
+            else
+                ok = false;
+
+            IntPtr loadBlk = MethodResolver.CodeOf(GameSchema.ReleaserClass, GameSchema.ReleaserLoadBlocking, "Releaser.LoadBlocking");
+            if (loadBlk != IntPtr.Zero)
+                ok &= Attach(Hook.ChartMaterial, loadBlk,
+                             (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, IntPtr>)&LoadBlockingDetour,
+                             out _loadBlocking, out _loadBlockingTramp);
+            else
+                ok = false;
+
+            IntPtr bg = GameSchema.CodeOf(GameSchema.GameplayBackgroundGet);
+            if (bg != IntPtr.Zero)
+                ok &= Attach(Hook.Background, bg,
+                             (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, int, IntPtr, IntPtr>)&BackgroundDetour,
+                             out _background, out _backgroundTramp);
+            else
+                ok = false;
+
+            InstallTextureAndAtlas();
             return ok;
         }
 
-        /// <summary>Installs the in-play background hook.</summary>
-        private static bool InstallBackground()
+        private static void InstallTextureAndAtlas()
         {
-            IntPtr target = MethodResolver.ByName("GameplayBackgrounds", "_UmA");
-            if (target == IntPtr.Zero)
-            {
-                Diagnostics.Warn("GameplayBackgrounds._UmA could not be found; a custom song will play " +
-                                 "over the game's own background");
-                return false;
-            }
+            IntPtr texByChart = GameSchema.CodeOf(GameSchema.SongDataTexByChart);
+            IntPtr texBySong = GameSchema.CodeOf(GameSchema.SongDataTexBySong);
+            IntPtr beginLoad = GameSchema.CodeOf(GameSchema.AtlasBeginLoad);
+            IntPtr tryResolve = GameSchema.CodeOf(GameSchema.AtlasTryResolve);
+            IntPtr getTex = GameSchema.CodeOf(GameSchema.AtlasGetTexture);
 
-            return Attach(Hook.Background, target,
-                          (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, int, IntPtr, IntPtr>)&UmaDetour,
-                          out _uma, out _umaTramp);
-        }
+            if (texByChart == IntPtr.Zero || texBySong == IntPtr.Zero ||
+                beginLoad == IntPtr.Zero || tryResolve == IntPtr.Zero || getTex == IntPtr.Zero)
+                return;
 
-        /// <summary>Installs the `_ZOA` hook.</summary>
-        private static bool InstallChartReference()
-        {
-            IntPtr target = MethodResolver.ByName("SongData", "_ZOA");
-            if (target == IntPtr.Zero)
-            {
-                Diagnostics.Warn("SongData._ZOA could not be found; the loading screen and the " +
-                                 "results screen will keep the game's fallback jacket");
-                return false;
-            }
-
-            return Attach(Hook.ChartReference, target,
-                          (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, byte, IntPtr, IntPtr>)&ZoaDetour,
-                          out _zoa, out _zoaTramp);
-        }
-
-        /// <summary>Installs the `_LIA` hook.</summary>
-        private static bool InstallChartLoader()
-        {
-            IntPtr target = MethodResolver.ByRuntime("AddressableHandleAutoReleaser", "_LIA");
-            if (target == IntPtr.Zero)
-            {
-                Diagnostics.Warn("AddressableHandleAutoReleaser._LIA could not be found; anything " +
-                                 "that loads a jacket through it will draw the game's fallback");
-                return false;
-            }
-
-            return Attach(Hook.ChartMaterial, target,
-                          (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, IntPtr>)&LiaDetour,
-                          out _lia, out _liaTramp);
+            Attach(Hook.TexByChart, texByChart,
+                   (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, byte, IntPtr, IntPtr>)&TexByChartDetour,
+                   out _texByChart, out _texByChartTramp);
+            Attach(Hook.TexBySong, texBySong,
+                   (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, byte, IntPtr, IntPtr>)&TexBySongDetour,
+                   out _texBySong, out _texBySongTramp);
+            Attach(Hook.AtlasBeginLoad, beginLoad,
+                   (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, void>)&AtlasBeginLoadDetour,
+                   out _atlasBeginLoad, out _atlasBeginLoadTramp);
+            Attach(Hook.AtlasTryResolve, tryResolve,
+                   (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, byte, uint*, float*, IntPtr, byte>)&AtlasTryResolveDetour,
+                   out _atlasTryResolve, out _atlasTryResolveTramp);
+            Attach(Hook.AtlasGetTexture, getTex,
+                   (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, uint, IntPtr, IntPtr>)&AtlasGetTextureDetour,
+                   out _atlasGetTexture, out _atlasGetTextureTramp);
         }
 
         private static void DetachJacket()
         {
-            Detach(ref _uma, ref _umaTramp);
-            Detach(ref _lia, ref _liaTramp);
-            Detach(ref _zoa, ref _zoaTramp);
-            Detach(ref _mia, ref _miaTramp);
-            Detach(ref _apa, ref _apaTramp);
+            ReleaseBackgroundClone();
+            Detach(ref _atlasGetTexture, ref _atlasGetTextureTramp);
+            Detach(ref _atlasTryResolve, ref _atlasTryResolveTramp);
+            Detach(ref _atlasBeginLoad, ref _atlasBeginLoadTramp);
+            Detach(ref _texBySong, ref _texBySongTramp);
+            Detach(ref _texByChart, ref _texByChartTramp);
+            Detach(ref _background, ref _backgroundTramp);
+            Detach(ref _loadBlocking, ref _loadBlockingTramp);
+            Detach(ref _matByChart, ref _matByChartTramp);
+            Detach(ref _loadReleasing, ref _loadReleasingTramp);
+            Detach(ref _matBySong, ref _matBySongTramp);
+            _releaserReleaseFn = null;
         }
 
-        /// <summary>Answers a jacket request and arms the material for the load.</summary>
-        [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
-        private static IntPtr ApADetour(IntPtr songData, IntPtr songInfo, byte large, IntPtr methodInfo)
+        internal static void ReleaseBackgroundClone()
         {
-            IntPtr fallback = _apaTramp(songData, songInfo, large, methodInfo);
-#if DEBUG
-            ApACalls++;
-#endif
+            if (_lastBgClone == IntPtr.Zero) return;
+            IntPtr clone = _lastBgClone;
+            _lastBgClone = IntPtr.Zero;
+            if (!VideoBackground.Owns(clone))
+                JacketFactory.ReleaseMaterial(clone);
+        }
 
+        [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+        private static IntPtr MatBySongDetour(IntPtr songData, IntPtr songInfo, byte large, IntPtr methodInfo)
+        {
+            IntPtr fallback = _matBySongTramp(songData, songInfo, large, methodInfo);
+#if DEBUG
+            SongJacketCalls++;
+#endif
             if (!Faulted)
             {
-#if DEBUG
-                long t0 = Now;
-#endif
                 try
                 {
                     if (JacketCatalog.Find(songInfo, out IntPtr material))
                     {
-                        JacketCatalog.Arm(fallback, material, false);
+                        IntPtr sentinel = JacketCatalog.MaterialSentinel(fallback, material);
+                        if (sentinel != IntPtr.Zero)
+                        {
 #if DEBUG
-                        ApAArmed++;
+                            SongJacketMatched++;
 #endif
+                            return sentinel;
+                        }
                     }
-                    else JacketCatalog.Disarm();
                 }
                 catch (Exception e)
                 {
-                    JacketCatalog.Disarm();
                     Fault(Hook.JacketReference, e);
                 }
-#if DEBUG
-                TicksApa += Now - t0;
-#endif
             }
 
             return fallback;
         }
 
-        /// <summary>Substitutes the armed material on its load.</summary>
         [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
-        private static IntPtr MiaDetour(IntPtr owner, IntPtr releaser, IntPtr reference, byte forceReload,
-                                        IntPtr methodInfo)
+        private static IntPtr MatByChartDetour(IntPtr songData, IntPtr chartInfo, byte large, IntPtr methodInfo)
         {
+            IntPtr fallback = _matByChartTramp(songData, chartInfo, large, methodInfo);
 #if DEBUG
-            MiaCalls++;
+            ChartJacketCalls++;
 #endif
-
-            if (!Faulted)
-            {
-#if DEBUG
-                long t0 = Now;
-#endif
-                try
-                {
-                    if (JacketCatalog.TryClaim(reference, out IntPtr material, out bool _))
-                    {
-#if DEBUG
-                        MiaClaimed++;
-                        TicksMia += Now - t0;
-#endif
-                        return material;
-                    }
-                }
-                catch (Exception e)
-                {
-                    Fault(Hook.JacketMaterial, e);
-                }
-#if DEBUG
-                TicksMia += Now - t0;
-#endif
-            }
-
-            return _miaTramp(owner, releaser, reference, forceReload, methodInfo);
-        }
-
-        /// <summary>Answers a chart's jacket request and arms the material for the load.</summary>
-        [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
-        private static IntPtr ZoaDetour(IntPtr songData, IntPtr chartInfo, byte large, IntPtr methodInfo)
-        {
-            IntPtr fallback = _zoaTramp(songData, chartInfo, large, methodInfo);
-#if DEBUG
-            ZoaCalls++;
-#endif
-
             if (!Faulted)
             {
                 try
                 {
                     if (JacketCatalog.FindByChart(chartInfo, out IntPtr material))
                     {
-                        JacketCatalog.Arm(fallback, material, false);
+                        IntPtr sentinel = JacketCatalog.MaterialSentinel(fallback, material);
+                        if (sentinel != IntPtr.Zero)
+                        {
 #if DEBUG
-                        ZoaArmed++;
+                            ChartJacketMatched++;
 #endif
+                            return sentinel;
+                        }
                     }
-                    else JacketCatalog.Disarm();
                 }
                 catch (Exception e)
                 {
-                    JacketCatalog.Disarm();
                     Fault(Hook.ChartReference, e);
                 }
             }
@@ -236,26 +226,126 @@ namespace InFalsusChartLoader
             return fallback;
         }
 
-        /// <summary>Substitutes the armed material on its blocking load.</summary>
         [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
-        private static IntPtr LiaDetour(IntPtr owner, IntPtr reference, IntPtr methodInfo)
+        private static IntPtr TexBySongDetour(IntPtr songData, IntPtr songInfo, byte large, IntPtr methodInfo)
         {
-#if DEBUG
-            LiaCalls++;
-#endif
-
+            IntPtr fallback = _texBySongTramp(songData, songInfo, large, methodInfo);
             if (!Faulted)
             {
                 try
                 {
-                    if (JacketCatalog.TryClaim(reference, out IntPtr material, out bool background))
+                    if (JacketCatalog.Find(songInfo, out IntPtr material))
+                    {
+                        IntPtr sentinel = JacketCatalog.TextureSentinel(fallback, material);
+                        if (sentinel != IntPtr.Zero) return sentinel;
+                    }
+                }
+                catch (Exception e)
+                {
+                    Fault(Hook.TexBySong, e);
+                }
+            }
+            return fallback;
+        }
+
+        [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+        private static IntPtr TexByChartDetour(IntPtr songData, IntPtr chartInfo, byte large, IntPtr methodInfo)
+        {
+            IntPtr fallback = _texByChartTramp(songData, chartInfo, large, methodInfo);
+            if (!Faulted)
+            {
+                try
+                {
+                    if (JacketCatalog.FindByChart(chartInfo, out IntPtr material))
+                    {
+                        IntPtr sentinel = JacketCatalog.TextureSentinel(fallback, material);
+                        if (sentinel != IntPtr.Zero) return sentinel;
+                    }
+                }
+                catch (Exception e)
+                {
+                    Fault(Hook.TexByChart, e);
+                }
+            }
+            return fallback;
+        }
+
+        [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+        private static IntPtr LoadReleasingDetour(IntPtr owner, IntPtr* releaser, IntPtr reference,
+                                                  byte forceReload, IntPtr methodInfo)
+        {
+#if DEBUG
+            ReleaserCalls++;
+#endif
+            if (!Faulted)
+            {
+                try
+                {
+                    if (JacketCatalog.TryResolveMaterial(reference, out IntPtr material))
+                    {
+                        if (forceReload != 0 && releaser != null &&
+                            Memory.LooksLikeObject(*releaser) && _releaserReleaseFn != null)
+                            _releaserReleaseFn(*releaser, _releaserReleaseMethod);
+#if DEBUG
+                        ReleaserClaimed++;
+#endif
+                        return material;
+                    }
+
+                    if (JacketCatalog.TryResolveAtlasHandle(reference, out uint texHandle) &&
+                        JacketCatalog.TryResolveAtlasTexture(texHandle, out IntPtr texture))
+                    {
+                        if (forceReload != 0 && releaser != null &&
+                            Memory.LooksLikeObject(*releaser) && _releaserReleaseFn != null)
+                            _releaserReleaseFn(*releaser, _releaserReleaseMethod);
+#if DEBUG
+                        ReleaserClaimed++;
+#endif
+                        return texture;
+                    }
+                }
+                catch (Exception e)
+                {
+                    Fault(Hook.JacketMaterial, e);
+                }
+            }
+
+            return _loadReleasingTramp(owner, releaser, reference, forceReload, methodInfo);
+        }
+
+        [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+        private static IntPtr LoadBlockingDetour(IntPtr owner, IntPtr reference, IntPtr methodInfo)
+        {
+#if DEBUG
+            BlockingCalls++;
+#endif
+            if (!Faulted)
+            {
+                try
+                {
+                    if (JacketCatalog.TryResolveMaterial(reference, out IntPtr material))
                     {
 #if DEBUG
-                        LiaClaimed++;
+                        BlockingClaimed++;
 #endif
-                        return background
-                            ? CloneBackground(owner, reference, material, methodInfo)
-                            : material;
+                        return material;
+                    }
+
+                    if (JacketCatalog.TryResolveAtlasHandle(reference, out uint texHandle) &&
+                        JacketCatalog.TryResolveAtlasTexture(texHandle, out IntPtr texture))
+                    {
+#if DEBUG
+                        BlockingClaimed++;
+#endif
+                        return texture;
+                    }
+
+                    if (JacketCatalog.TryResolveBackground(reference, out IntPtr gameRef, out IntPtr bgMat))
+                    {
+#if DEBUG
+                        BlockingClaimed++;
+#endif
+                        return CloneBackground(owner, gameRef, bgMat, methodInfo);
                     }
                 }
                 catch (Exception e)
@@ -264,14 +354,12 @@ namespace InFalsusChartLoader
                 }
             }
 
-            return _liaTramp(owner, reference, methodInfo);
+            return _loadBlockingTramp(owner, reference, methodInfo);
         }
 
-        /// <summary>Returns a clone of the game's background material carrying this mod's picture.</summary>
-        private static IntPtr CloneBackground(IntPtr owner, IntPtr reference, IntPtr ours, IntPtr methodInfo)
+        private static IntPtr CloneBackground(IntPtr owner, IntPtr gameRef, IntPtr ours, IntPtr methodInfo)
         {
-            IntPtr game = _liaTramp(owner, reference, methodInfo);
-
+            IntPtr game = _loadBlockingTramp(owner, gameRef, methodInfo);
             if (_backgroundCloneFailed) return game;
 
             string reason = null;
@@ -280,6 +368,8 @@ namespace InFalsusChartLoader
 
             if (clone != IntPtr.Zero)
             {
+                ReleaseBackgroundClone();
+                _lastBgClone = clone;
                 Diagnostics.Info("the background material is a clone of the game's own");
                 return clone;
             }
@@ -290,45 +380,40 @@ namespace InFalsusChartLoader
             return game;
         }
 
-        /// <summary>Whether the background clone failed for this session.</summary>
-        private static bool _backgroundCloneFailed;
-
-        /// <summary>Answers a background request when the played song names one.</summary>
         [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
-        private static IntPtr UmaDetour(IntPtr backgrounds, int background, IntPtr methodInfo)
+        private static IntPtr BackgroundDetour(IntPtr backgrounds, int background, IntPtr methodInfo)
         {
-            IntPtr fallback = _umaTramp(backgrounds, background, methodInfo);
+            IntPtr fallback = _backgroundTramp(backgrounds, background, methodInfo);
 #if DEBUG
-            UmaCalls++;
+            BackgroundCalls++;
 #endif
-
             if (!Faulted)
             {
                 try
                 {
                     string why = null;
                     var entry = default(BackgroundCatalog.Entry);
-                    bool armed = Selection.TryReadSong(out IntPtr song) &&
-                                 BackgroundCatalog.Find(song, Selection.Difficulty(),
-                                                        out entry, out why);
+                    bool matched = Selection.TryReadSong(out IntPtr song) &&
+                                   BackgroundCatalog.Find(song, Selection.Difficulty(), out entry, out why);
 
-                    if (armed)
+                    if (matched)
                     {
-                        JacketCatalog.Arm(fallback, entry.Material, true);
+                        IntPtr sentinel = JacketCatalog.BackgroundSentinel(fallback, entry.Material);
+                        if (sentinel != IntPtr.Zero)
+                        {
 #if DEBUG
-                        UmaArmed++;
+                            BackgroundMatched++;
 #endif
+                            return sentinel;
+                        }
                     }
                     else
                     {
-                        JacketCatalog.Disarm();
-
                         VideoBackground.Stop();
-
                         if (why != null)
                         {
 #if DEBUG
-                            UmaUnset++;
+                            BackgroundUnset++;
 #endif
                             Diagnostics.Warn($"the in-play background was not replaced: {why}");
                         }
@@ -336,12 +421,49 @@ namespace InFalsusChartLoader
                 }
                 catch (Exception e)
                 {
-                    JacketCatalog.Disarm();
                     Fault(Hook.Background, e);
                 }
             }
 
             return fallback;
+        }
+
+        [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+        private static void AtlasBeginLoadDetour(IntPtr atlas, IntPtr assetRef, IntPtr methodInfo)
+        {
+            if (!Faulted && JacketCatalog.IsTextureSentinel(assetRef))
+                return;
+
+            _atlasBeginLoadTramp(atlas, assetRef, methodInfo);
+        }
+
+        [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+        private static byte AtlasTryResolveDetour(IntPtr atlas, IntPtr assetRef, byte block,
+                                                  uint* handle, float* uv, IntPtr methodInfo)
+        {
+            if (!Faulted && JacketCatalog.TryResolveAtlasHandle(assetRef, out uint customHandle))
+            {
+                if (handle != null) *handle = customHandle;
+                if (uv != null)
+                {
+                    uv[0] = 0f;
+                    uv[1] = 0f;
+                    uv[2] = 1f;
+                    uv[3] = 1f;
+                }
+                return 1;
+            }
+
+            return _atlasTryResolveTramp(atlas, assetRef, block, handle, uv, methodInfo);
+        }
+
+        [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+        private static IntPtr AtlasGetTextureDetour(IntPtr atlas, uint handle, IntPtr methodInfo)
+        {
+            if (!Faulted && JacketCatalog.TryResolveAtlasTexture(handle, out IntPtr texture))
+                return texture;
+
+            return _atlasGetTextureTramp(atlas, handle, methodInfo);
         }
     }
 }

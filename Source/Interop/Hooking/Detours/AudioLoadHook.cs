@@ -6,69 +6,86 @@ namespace InFalsusChartLoader
 {
     internal static unsafe partial class Hooks
     {
-        /// <summary>`_ZgA` — the game's per-read handler.</summary>
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-        private delegate void ZgAFn(IntPtr record, IntPtr unused);
+        private delegate void AudioReadFn(IntPtr record, IntPtr unused);
 
-        /// <summary>`_DJA` — the name-to-index lookup.</summary>
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-        private delegate byte DjaFn(IntPtr self, IntPtr name, IntPtr index);
+        private delegate byte AudioNameFn(IntPtr self, IntPtr name, IntPtr index, IntPtr methodInfo);
 
-        /// <summary>`_hF._bGA(record, result)` — finishes a read this mod served.</summary>
-        internal static delegate* unmanaged[Cdecl]<IntPtr, uint, void> CompleteRead;
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate byte AudioLengthFn(IntPtr self, int index, IntPtr length, IntPtr methodInfo);
 
-        private static NativeHook<ZgAFn> _zga;
-        private static ZgAFn _zgaTramp;
-        private static NativeHook<DjaFn> _dja;
-        private static DjaFn _djaTramp;
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate IntPtr AudioFileNameFn(IntPtr self, int index, IntPtr methodInfo);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int AudioLengthFastFn(IntPtr self, int index, IntPtr methodInfo);
+
+        private static NativeHook<AudioReadFn> _audioRead;
+        private static AudioReadFn _audioReadTramp;
+        private static NativeHook<AudioNameFn> _audioName;
+        private static AudioNameFn _audioNameTramp;
+        private static NativeHook<AudioLengthFn> _audioLength;
+        private static AudioLengthFn _audioLengthTramp;
+        private static NativeHook<AudioFileNameFn> _audioFileName;
+        private static AudioFileNameFn _audioFileNameTramp;
+        private static NativeHook<AudioLengthFastFn> _audioLengthFast;
+        private static AudioLengthFastFn _audioLengthFastTramp;
 
         private static bool InstallAudioLoad()
         {
-            IntPtr zgA = MethodResolver.ByName("_hF", "_ZgA");
-            if (zgA == IntPtr.Zero) return false;
+            GameSchema.EnsureInitialized();
 
-            IntPtr bga = MethodResolver.ByName("_hF", "_bGA");
-            if (bga == IntPtr.Zero) return false;
+            IntPtr read = GameSchema.CodeOf(GameSchema.AsyncExecute);
+            IntPtr name = GameSchema.CodeOf(GameSchema.StreamingGetId);
+            IntPtr length = GameSchema.CodeOf(GameSchema.StreamingGetLength);
+            IntPtr fileName = GameSchema.CodeOf(GameSchema.StreamingGetFileName);
+            IntPtr lengthFast = GameSchema.CodeOf(GameSchema.StreamingGetLengthFast);
+            if (read == IntPtr.Zero || name == IntPtr.Zero || length == IntPtr.Zero ||
+                fileName == IntPtr.Zero || lengthFast == IntPtr.Zero)
+                return false;
 
-            IntPtr dja = MethodResolver.ByName("_BG", "_DJA");
-            if (dja == IntPtr.Zero) return false;
-
-            CompleteRead = (delegate* unmanaged[Cdecl]<IntPtr, uint, void>)bga;
-
-            return Attach(Hook.AudioRead, zgA,
-                          (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, void>)&ZgADetour,
-                          out _zga, out _zgaTramp)
-                 & Attach(Hook.AudioName, dja,
-                          (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, byte>)&DjaDetour,
-                          out _dja, out _djaTramp);
+            return Attach(Hook.AudioRead, read,
+                          (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, void>)&AudioReadDetour,
+                          out _audioRead, out _audioReadTramp)
+                 & Attach(Hook.AudioName, name,
+                          (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, IntPtr, byte>)&AudioNameDetour,
+                          out _audioName, out _audioNameTramp)
+                 & Attach(Hook.AudioLength, length,
+                          (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, int, IntPtr, IntPtr, byte>)&AudioLengthDetour,
+                          out _audioLength, out _audioLengthTramp)
+                 & Attach(Hook.AudioFileName, fileName,
+                          (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, int, IntPtr, IntPtr>)&AudioFileNameDetour,
+                          out _audioFileName, out _audioFileNameTramp)
+                 & Attach(Hook.AudioLengthFast, lengthFast,
+                          (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, int, IntPtr, int>)&AudioLengthFastDetour,
+                          out _audioLengthFast, out _audioLengthFastTramp);
         }
 
         private static void DetachAudioLoad()
         {
-            Detach(ref _dja, ref _djaTramp);
-            Detach(ref _zga, ref _zgaTramp);
-            CompleteRead = null;
+            Detach(ref _audioLengthFast, ref _audioLengthFastTramp);
+            Detach(ref _audioFileName, ref _audioFileNameTramp);
+            Detach(ref _audioLength, ref _audioLengthTramp);
+            Detach(ref _audioName, ref _audioNameTramp);
+            Detach(ref _audioRead, ref _audioReadTramp);
         }
 
-        /// <summary>Serves this mod's audio reads and passes every other read through untouched.</summary>
         [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
-        private static void ZgADetour(IntPtr record, IntPtr unused)
+        private static void AudioReadDetour(IntPtr record, IntPtr unused)
         {
 #if DEBUG
-            ZgaCalls++;
+            AudioReadCalls++;
 #endif
 
             if (!Faulted)
             {
                 try
                 {
-#if DEBUG
-                    PendingReads.Observe(record);
-#endif
                     if (AudioCatalog.TryServe(record))
                     {
 #if DEBUG
-                        ZgaServed++;
+                        AudioReadServed++;
 #endif
                         return;
                     }
@@ -79,15 +96,14 @@ namespace InFalsusChartLoader
                 }
             }
 
-            _zgaTramp(record, unused);
+            _audioReadTramp(record, unused);
         }
 
-        /// <summary>Answers for this mod's audio names.</summary>
         [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
-        private static byte DjaDetour(IntPtr self, IntPtr name, IntPtr index)
+        private static byte AudioNameDetour(IntPtr self, IntPtr name, IntPtr index, IntPtr methodInfo)
         {
 #if DEBUG
-            DjaCalls++;
+            AudioNameCalls++;
 #endif
 
             if (!Faulted)
@@ -97,7 +113,7 @@ namespace InFalsusChartLoader
                     if (AudioCatalog.TryResolve(name, index))
                     {
 #if DEBUG
-                        DjaHits++;
+                        AudioNameHits++;
 #endif
                         return 1;
                     }
@@ -108,7 +124,64 @@ namespace InFalsusChartLoader
                 }
             }
 
-            return _djaTramp(self, name, index);
+            return _audioNameTramp(self, name, index, methodInfo);
+        }
+
+        [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+        private static byte AudioLengthDetour(IntPtr self, int index, IntPtr length, IntPtr methodInfo)
+        {
+            if (!Faulted)
+            {
+                try
+                {
+                    if (AudioCatalog.TryLength(index, length))
+                        return 1;
+                }
+                catch (Exception e)
+                {
+                    Fault(Hook.AudioLength, e);
+                }
+            }
+
+            return _audioLengthTramp(self, index, length, methodInfo);
+        }
+
+        [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+        private static IntPtr AudioFileNameDetour(IntPtr self, int index, IntPtr methodInfo)
+        {
+            if (!Faulted)
+            {
+                try
+                {
+                    if (AudioCatalog.TryFileName(index, out IntPtr fileName))
+                        return fileName;
+                }
+                catch (Exception e)
+                {
+                    Fault(Hook.AudioFileName, e);
+                }
+            }
+
+            return _audioFileNameTramp(self, index, methodInfo);
+        }
+
+        [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+        private static int AudioLengthFastDetour(IntPtr self, int index, IntPtr methodInfo)
+        {
+            if (!Faulted)
+            {
+                try
+                {
+                    if (AudioCatalog.TryLengthFast(index, out int length))
+                        return length;
+                }
+                catch (Exception e)
+                {
+                    Fault(Hook.AudioLengthFast, e);
+                }
+            }
+
+            return _audioLengthFastTramp(self, index, methodInfo);
         }
     }
 }

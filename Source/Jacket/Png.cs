@@ -4,24 +4,19 @@ using System.IO.Compression;
 
 namespace InFalsusChartLoader
 {
-    /// <summary>Decodes a PNG into RGBA pixels.</summary>
+    /// <summary>Decodes a PNG into bottom-up RGBA32 pixels ready for Unity Texture2D upload.</summary>
     internal static unsafe class Png
     {
-        /// <summary>The eight bytes every PNG starts with.</summary>
         private static readonly byte[] Signature = { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A };
 
-        /// <summary>Decoded pixels: tightly packed RGBA, four bytes each, row-major from the top.</summary>
+        /// <summary>Decoded pixels: tightly packed RGBA32, row-major from the bottom.</summary>
         internal sealed class Image
         {
             internal int Width;
             internal int Height;
             internal byte[] Rgba;
-
-            /// <summary>The pixels in a `Color32[]` layout.</summary>
-            internal byte[] AsColor32 => Rgba;
         }
 
-        /// <summary>Decodes a PNG, or returns null with a reason.</summary>
         internal static Image Decode(byte[] bytes, out string reason)
         {
             reason = null;
@@ -174,10 +169,17 @@ namespace InFalsusChartLoader
                 return null;
             }
 
-            byte[] rgba = colourType == 6
-                ? pixels
-                : ToRgba(pixels, width, height, colourType, palette, out reason);
-            if (rgba == null) return null;
+            byte[] rgba;
+            if (colourType == 6)
+            {
+                FlipRowsInPlace(pixels, width * 4, height);
+                rgba = pixels;
+            }
+            else
+            {
+                rgba = ToRgbaBottomUp(pixels, width, height, colourType, palette, out reason);
+                if (rgba == null) return null;
+            }
 
             return new Image { Width = width, Height = height, Rgba = rgba };
         }
@@ -189,7 +191,6 @@ namespace InFalsusChartLoader
         private static int Channels(int colourType) =>
             colourType switch { 0 => 1, 2 => 3, 3 => 1, 4 => 2, _ => 4 };
 
-        /// <summary>The deflate body of the zlib stream.</summary>
         private static byte[] Inflate(byte[] zlib, int length, int expected, out int read)
         {
             if (length < 2) throw new InvalidDataException("no zlib data");
@@ -209,7 +210,6 @@ namespace InFalsusChartLoader
             return output;
         }
 
-        /// <summary>Undoes the per-row filter.</summary>
         private static byte[] Unfilter(byte[] raw, int height, int channels, int stride)
         {
             var pixels = new byte[stride * height];
@@ -230,19 +230,16 @@ namespace InFalsusChartLoader
                         case 0:
                             Buffer.MemoryCopy(src, dst, stride, stride);
                             break;
-
                         case 1:
                             for (int x = 0; x < stride; x++)
                                 dst[x] = (byte)(src[x] + (x >= channels ? dst[x - channels] : 0));
                             break;
-
                         case 2:
                             if (y == 0) Buffer.MemoryCopy(src, dst, stride, stride);
                             else
                                 for (int x = 0; x < stride; x++)
                                     dst[x] = (byte)(src[x] + up[x]);
                             break;
-
                         case 3:
                             for (int x = 0; x < stride; x++)
                             {
@@ -251,7 +248,6 @@ namespace InFalsusChartLoader
                                 dst[x] = (byte)(src[x] + ((left + above) >> 1));
                             }
                             break;
-
                         case 4:
                             for (int x = 0; x < stride; x++)
                             {
@@ -261,7 +257,6 @@ namespace InFalsusChartLoader
                                 dst[x] = (byte)(src[x] + Paeth(left, above, aboveLeft));
                             }
                             break;
-
                         default:
                             throw new InvalidDataException($"row {y} has filter {filter}");
                     }
@@ -271,7 +266,37 @@ namespace InFalsusChartLoader
             return pixels;
         }
 
-        /// <summary>The PNG predictor.</summary>
+        private static void FlipRowsInPlace(byte[] buffer, int rowBytes, int height)
+        {
+            int half = height >> 1;
+            int qwords = rowBytes >> 3;
+            int tail = rowBytes & 7;
+
+            fixed (byte* p = buffer)
+            {
+                for (int y = 0; y < half; y++)
+                {
+                    byte* top = p + (long)y * rowBytes;
+                    byte* bot = p + (long)(height - 1 - y) * rowBytes;
+                    ulong* t64 = (ulong*)top;
+                    ulong* b64 = (ulong*)bot;
+                    for (int i = 0; i < qwords; i++)
+                    {
+                        ulong tmp = t64[i];
+                        t64[i] = b64[i];
+                        b64[i] = tmp;
+                    }
+                    int off = qwords << 3;
+                    for (int i = 0; i < tail; i++)
+                    {
+                        byte tmp = top[off + i];
+                        top[off + i] = bot[off + i];
+                        bot[off + i] = tmp;
+                    }
+                }
+            }
+        }
+
         private static int Paeth(int left, int above, int aboveLeft)
         {
             int estimate = left + above - aboveLeft;
@@ -283,73 +308,73 @@ namespace InFalsusChartLoader
             return da <= dal ? above : aboveLeft;
         }
 
-        /// <summary>Converts non-RGBA pixels to RGBA.</summary>
-        private static byte[] ToRgba(byte[] pixels, int width, int height, int colourType,
-                                     byte[] palette, out string reason)
+        private static byte[] ToRgbaBottomUp(byte[] pixels, int width, int height, int colourType,
+                                             byte[] palette, out string reason)
         {
             reason = null;
-            int count = width * height;
-            var rgba = new byte[count * 4];
+            int dstRowBytes = width * 4;
+            int srcChannels = Channels(colourType);
+            int srcRowBytes = width * srcChannels;
+            var rgba = new byte[dstRowBytes * height];
 
             fixed (byte* srcBase = pixels)
             fixed (byte* dstBase = rgba)
             {
-                byte* src = srcBase;
-                byte* dst = dstBase;
-
-                switch (colourType)
+                for (int y = 0; y < height; y++)
                 {
-                    case 2:
-                        for (int i = 0; i < count; i++, src += 3, dst += 4)
-                        {
-                            dst[0] = src[0];
-                            dst[1] = src[1];
-                            dst[2] = src[2];
-                            dst[3] = 255;
-                        }
-                        break;
+                    byte* src = srcBase + (long)y * srcRowBytes;
+                    byte* dst = dstBase + (long)(height - 1 - y) * dstRowBytes;
 
-                    case 0:
-                        for (int i = 0; i < count; i++, src++, dst += 4)
-                        {
-                            dst[0] = dst[1] = dst[2] = *src;
-                            dst[3] = 255;
-                        }
-                        break;
-
-                    case 4:
-                        for (int i = 0; i < count; i++, src += 2, dst += 4)
-                        {
-                            dst[0] = dst[1] = dst[2] = src[0];
-                            dst[3] = src[1];
-                        }
-                        break;
-
-                    case 3:
-                        int paletteLen = palette.Length;
-                        for (int i = 0; i < count; i++, src++, dst += 4)
-                        {
-                            int entry = *src * 3;
-                            if (entry + 2 >= paletteLen)
+                    switch (colourType)
+                    {
+                        case 2:
+                            for (int x = 0; x < width; x++, src += 3, dst += 4)
                             {
-#if DEBUG
-                                reason = "the PNG uses a palette entry that is not in its palette";
-#endif
-                                return null;
+                                dst[0] = src[0];
+                                dst[1] = src[1];
+                                dst[2] = src[2];
+                                dst[3] = 255;
                             }
-                            dst[0] = palette[entry];
-                            dst[1] = palette[entry + 1];
-                            dst[2] = palette[entry + 2];
-                            dst[3] = 255;
-                        }
-                        break;
+                            break;
+                        case 0:
+                            for (int x = 0; x < width; x++, src++, dst += 4)
+                            {
+                                dst[0] = dst[1] = dst[2] = *src;
+                                dst[3] = 255;
+                            }
+                            break;
+                        case 4:
+                            for (int x = 0; x < width; x++, src += 2, dst += 4)
+                            {
+                                dst[0] = dst[1] = dst[2] = src[0];
+                                dst[3] = src[1];
+                            }
+                            break;
+                        case 3:
+                            int paletteLen = palette.Length;
+                            for (int x = 0; x < width; x++, src++, dst += 4)
+                            {
+                                int entry = *src * 3;
+                                if (entry + 2 >= paletteLen)
+                                {
+#if DEBUG
+                                    reason = "the PNG uses a palette entry that is not in its palette";
+#endif
+                                    return null;
+                                }
+                                dst[0] = palette[entry];
+                                dst[1] = palette[entry + 1];
+                                dst[2] = palette[entry + 2];
+                                dst[3] = 255;
+                            }
+                            break;
+                    }
                 }
             }
 
             return rgba;
         }
 
-        /// <summary>A PNG length, which is four bytes big-endian.</summary>
         private static int ReadInt32(byte[] bytes, int at) =>
             (bytes[at] << 24) | (bytes[at + 1] << 16) | (bytes[at + 2] << 8) | bytes[at + 3];
     }

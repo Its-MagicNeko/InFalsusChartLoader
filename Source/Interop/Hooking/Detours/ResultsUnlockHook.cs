@@ -1,47 +1,31 @@
 using System;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using Il2CppInterop.Runtime;
 
 namespace InFalsusChartLoader
 {
     internal static unsafe partial class Hooks
     {
-        /// <summary>Hides the results screen's unlock-progress container for custom songs.</summary>
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate void UnlockFillFn(IntPtr self, IntPtr before, IntPtr after, IntPtr methodInfo);
 
         private static NativeHook<UnlockFillFn> _unlockFill;
         private static UnlockFillFn _unlockFillTramp;
+        private static int _unlockSelfOffset = Offsets.Unresolved;
+        private static IntPtr _getGameObjectMethod;
+        private static IntPtr _setActiveMethod;
 
-        /// <summary>Results-screen unlock fills seen, and how many of them were about a custom song.</summary>
 #if DEBUG
         internal static long UnlockFills, UnlockHidden;
 #endif
 
-        /// <summary>The difficulty field, the enum member to hide on, and the record size.</summary>
-        private static int _unlockDifficulty = -1;
-        private static int _unlockNone = -1;
-        private static int _unlockSize = -1;
-
-        /// <summary>A bound on the snapshot copied.</summary>
-        private const int UnlockSnapshotLimit = 64;
-
         private static bool InstallResultsUnlock()
         {
-            IntPtr target = MethodResolver.ByName("DifficultyUnlockContainer", "_GB");
-            if (target == IntPtr.Zero)
-            {
-                Diagnostics.Error("the results screen's unlock progress will keep showing for custom songs");
-                return false;
-            }
-
-            _unlockDifficulty = FieldResolver.Field("_lH", "_leb");
-            _unlockNone = FieldResolver.EnumValue("_lH._MH", "_Ueb");
-            _unlockSize = FieldResolver.ValueSize("_lH");
-
-            if (_unlockDifficulty < 0 || _unlockDifficulty >= _unlockSize ||
-                _unlockNone < 0 || _unlockNone > byte.MaxValue ||
-                _unlockSize <= 0 || _unlockSize > UnlockSnapshotLimit)
+            GameSchema.EnsureInitialized();
+            IntPtr target = GameSchema.CodeOf(GameSchema.UnlockSetupMethod);
+            _unlockSelfOffset = FieldResolver.Field("DifficultyUnlockContainer", "self");
+            if (target == IntPtr.Zero || _unlockSelfOffset < 0)
             {
                 Diagnostics.Error("the results screen's unlock progress will keep showing for custom songs");
                 return false;
@@ -60,23 +44,16 @@ namespace InFalsusChartLoader
 #if DEBUG
             UnlockFills++;
 #endif
-
             if (!Faulted)
             {
                 try
                 {
-                    if (after != IntPtr.Zero &&
-                        Selection.TryReadSong(out IntPtr playing) && CustomResults.IsOurs(playing))
+                    if (Selection.TryReadSong(out IntPtr playing) && CustomResults.IsOurs(playing))
                     {
 #if DEBUG
                         UnlockHidden++;
 #endif
-
-                        byte* hidden = stackalloc byte[UnlockSnapshotLimit];
-                        for (int i = 0; i < _unlockSize; i++) hidden[i] = ((byte*)after)[i];
-                        hidden[_unlockDifficulty] = (byte)_unlockNone;
-
-                        _unlockFillTramp(self, before, (IntPtr)hidden, methodInfo);
+                        HideUnlockContainer(self);
                         return;
                     }
                 }
@@ -87,6 +64,29 @@ namespace InFalsusChartLoader
             }
 
             _unlockFillTramp(self, before, after, methodInfo);
+        }
+
+        private static void HideUnlockContainer(IntPtr container)
+        {
+            IntPtr c2d = Memory.Ptr(container + _unlockSelfOffset);
+            if (!Memory.LooksLikeObject(c2d)) return;
+
+            if (_getGameObjectMethod == IntPtr.Zero)
+                _getGameObjectMethod = MethodResolver.MethodOn(IL2CPP.il2cpp_object_get_class(c2d), "get_gameObject", 0);
+            if (_getGameObjectMethod == IntPtr.Zero) return;
+
+            IntPtr raised = IntPtr.Zero;
+            IntPtr go = IL2CPP.il2cpp_runtime_invoke(_getGameObjectMethod, c2d, null, ref raised);
+            if (raised != IntPtr.Zero || !Memory.LooksLikeObject(go)) return;
+
+            if (_setActiveMethod == IntPtr.Zero)
+                _setActiveMethod = MethodResolver.MethodOn(IL2CPP.il2cpp_object_get_class(go), "SetActive", 1);
+            if (_setActiveMethod == IntPtr.Zero) return;
+
+            byte active = 0;
+            IntPtr* args = stackalloc IntPtr[1];
+            args[0] = (IntPtr)(&active);
+            IL2CPP.il2cpp_runtime_invoke(_setActiveMethod, go, (void**)args, ref raised);
         }
     }
 }

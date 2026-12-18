@@ -1,150 +1,63 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
+using Il2CppInterop.Runtime;
 
 namespace InFalsusChartLoader
 {
-    /// <summary>Adds the custom songs to the game's song and pack tables.</summary>
+    /// <summary>Adds custom songs and packs to the game's live song and pack tables.</summary>
     internal static unsafe class SongCatalog
     {
-        private static int SongDataAllSongs => Offsets.SongData.AllSongs;
-        private static int SongDataAvailability => Offsets.SongData.Availability;
-
-        /// <summary>`BitArray.m_array` and `m_length`.</summary>
-        private const int BitArrayArray = Offsets.Runtime.BitArrayArray;
-        private const int BitArrayLength = Offsets.Runtime.BitArrayLength;
-
-        /// <summary>Grows the game's per-song `BitArray` to cover <paramref name="count"/> songs.</summary>
-        private static bool GrowAvailability(IntPtr songData, int count)
-        {
-            IntPtr bits = Memory.Ptr(songData + SongDataAvailability);
-            if (!Memory.LooksLikeObject(bits))
-            {
-                Diagnostics.Warn("SongData has no availability bits");
-                return false;
-            }
-
-            int oldLength = Memory.I32(bits + BitArrayLength);
-            if (oldLength >= count) return true;
-
-            int oldWords = (oldLength + 31) / 32;
-            int newWords = (count + 31) / 32;
-
-            IntPtr words = Memory.Ptr(bits + BitArrayArray);
-            if (!Memory.LooksLikeObject(words))
-            {
-                Diagnostics.Warn($"the availability bits have no backing array (0x{words.ToInt64():x})");
-                return false;
-            }
-
-            IntPtr grown = NewArray(words, newWords);
-            if (grown == IntPtr.Zero)
-            {
-                Diagnostics.Warn($"no room for {newWords} availability word(s)");
-                return false;
-            }
-
-            long bytes = (long)Memory.I32(words + Offsets.Runtime.ArrayLength) * sizeof(int);
-            Buffer.MemoryCopy((void*)(words + Offsets.Runtime.ArrayDataOffset),
-                              (void*)(grown + Offsets.Runtime.ArrayDataOffset), bytes, bytes);
-
-            for (int i = 0; i < newWords; i++)
-            {
-                int mask = i < oldWords ? Memory.I32(words + Offsets.Runtime.ArrayDataOffset + i * sizeof(int))
-                                        : 0;
-                for (int b = 0; b < 32; b++)
-                {
-                    int index = i * 32 + b;
-                    if (index < oldLength || index >= count) continue;
-                    mask |= 1 << b;
-                }
-                Memory.WriteI32(grown + Offsets.Runtime.ArrayDataOffset + i * sizeof(int), mask);
-            }
-
-            Memory.WritePtr(bits + BitArrayArray, grown);
-            Memory.WriteI32(bits + BitArrayLength, count);
-            Diagnostics.Info($"availability bits grown from {oldLength} to {count}");
-            return true;
-        }
-        private static int SongDataNameIndex => Offsets.SongData.NameIndex;
-
-        /// <summary>A ceiling on a title-reading array's length.</summary>
         private const int LocaleLimit = 64;
 
+        private static int SongDataAllSongs => Offsets.SongData.AllSongs;
+        private static int SongDataAvailability => Offsets.SongData.Availability;
+        private static int SongDataNameIndex => Offsets.SongData.NameIndex;
         private static int PackDataPacks => Offsets.PackData.Packs;
 
         private static int SongInfoSize => Offsets.Song.Size;
-        private static int SongInfoId => Offsets.Song.Id;                  // SongId (ushort)
-        private static int SongInfoBaseName => Offsets.Song.BaseName;      // string
-        private static int SongInfoCharts => Offsets.Song.Charts;          // SongChartInfo[]
+        private static int SongInfoId => Offsets.Song.Id;
+        private static int SongInfoBaseName => Offsets.Song.BaseName;
+        private static int SongInfoCharts => Offsets.Song.Charts;
         private static int SongInfoPreviewStart => Offsets.Song.PreviewStart;
         private static int SongInfoPreviewEnd => Offsets.Song.PreviewEnd;
         private static int SongInfoTitleReading => Offsets.Song.TitleReading;
         private static int SongInfoArtistReading => Offsets.Song.ArtistReading;
         private static int SongInfoRewardStyle => Offsets.Song.RewardStyle;
 
-        /// <summary>`RewardStyle.Supress`.</summary>
-        private const int RewardStyleSupress = 0;
-
-        // ---- SongChartInfo ----
         private static int ChartInfoSize => Offsets.Chart.Size;
-        private static int ChartInfoId => Offsets.Chart.Id;                       // string
-        private static int ChartInfoAvailable => Offsets.Chart.Available;         // bool
-        private static int ChartInfoDifficulty => Offsets.Chart.Difficulty;       // ChartDifficultyFlag
-        private static int ChartInfoDesigner => Offsets.Chart.Designer;           // string
+        private static int ChartInfoId => Offsets.Chart.Id;
+        private static int ChartInfoAvailable => Offsets.Chart.Available;
+        private static int ChartInfoDifficulty => Offsets.Chart.Difficulty;
+        private static int ChartInfoDesigner => Offsets.Chart.Designer;
         private static int ChartInfoJacketDesigner => Offsets.Chart.JacketDesigner;
-        private static int ChartInfoRating => Offsets.Chart.Rating;               // int
-        private static int ChartInfoSection => Offsets.Chart.Section;             // string
+        private static int ChartInfoRating => Offsets.Chart.Rating;
+        private static int ChartInfoSection => Offsets.Chart.Section;
 
-        // ---- PackInfo ----
         private static int PackInfoSize => Offsets.Pack.Size;
-        private static int PackInfoId => Offsets.Pack.Id;        // PackId (ushort)
-        private static int PackInfoSlug => Offsets.Pack.Slug;    // string
-        private static int PackInfoSongs => Offsets.Pack.Songs;  // SongId[]
+        private static int PackInfoId => Offsets.Pack.Id;
+        private static int PackInfoSlug => Offsets.Pack.Slug;
+        private static int PackInfoSongs => Offsets.Pack.Songs;
 
-        /// <summary>The pack manifest each live custom pack id belongs to.</summary>
-        internal static readonly Dictionary<ushort, PackManifest> LivePacks =
-            new Dictionary<ushort, PackManifest>();
+        internal static readonly Dictionary<ushort, PackManifest> LivePacks = new();
+        internal static readonly Dictionary<ushort, ChartInfo> ById = new();
+        private static readonly Dictionary<string, ushort> ByBaseName = new(StringComparer.Ordinal);
+        private static readonly Dictionary<ushort, int> IllustratorShown = new();
 
-        /// <summary>Whether a pack id is one of this mod's live packs.</summary>
-        internal static bool IsCustomPack(ushort id) => LivePacks.ContainsKey(id);
-
-        /// <summary>Whether picture requests for a pack use the game's resources.</summary>
-        internal static bool UsesGamePictures(ushort id) =>
-            LivePacks.TryGetValue(id, out PackManifest pack) && pack.UseGamePictures;
-
+        private static byte[] _difficultyFlags;
+        private static int _rewardStyleSupress = int.MinValue;
+        private static int _locEn = -1, _locJa = -1, _locKo = -1, _locTc = -1, _locSc = -1;
         private static int _gamePicturePackId = int.MinValue;
+        private static IntPtr _stringClass;
+        private static bool _unusable;
 
-        /// <summary>The shipped In Falsus pack whose pictures the root pack requests.</summary>
-        internal static int GamePicturePackId()
-        {
-            if (_gamePicturePackId != int.MinValue) return _gamePicturePackId;
-            if (!TryGetAssets(out _, out IntPtr packData)) return -1;
-
-            IntPtr packs = Memory.Ptr(packData + PackDataPacks);
-            if (!Memory.LooksLikeObject(packs)) return -1;
-
-            int count = Memory.I32(packs + Offsets.Runtime.ArrayLength);
-            for (int i = 0; i < count; i++)
-            {
-                IntPtr row = packs + Offsets.Runtime.ArrayDataOffset + i * PackInfoSize;
-                if (Memory.Text(Memory.Ptr(row + PackInfoSlug)) == "all")
-                    return _gamePicturePackId = Memory.U16(row + PackInfoId);
-            }
-
-            Diagnostics.Error("the In Falsus pack could not be found; its pictures cannot be supplied");
-            return -1;
-        }
-
-        /// <summary>Whether a pack id is in the live pack table.</summary>
+        internal static bool Unusable => _unusable;
+        internal static bool IsCustomPack(ushort id) => LivePacks.ContainsKey(id);
+        internal static bool UsesGamePictures(ushort id) => LivePacks.TryGetValue(id, out PackManifest pack) && pack.UseGamePictures;
         internal static bool LivePackExists(ushort id) => LivePackSongCount(id, out _);
-
-        /// <summary>Whether a pack id is a live pack that this mod did not make.</summary>
         internal static bool IsOfficialPack(ushort id) => !IsCustomPack(id) && LivePackExists(id);
-
-        /// <summary>How many custom packs are live.</summary>
         internal static int CustomPackCount => LivePacks.Count;
 
-        /// <summary>The live custom pack ids in row order.</summary>
         internal static IEnumerable<int> LiveCustomPackIds()
         {
             var ids = new List<ushort>(LivePacks.Keys);
@@ -152,49 +65,72 @@ namespace InFalsusChartLoader
             foreach (ushort id in ids) yield return id;
         }
 
-        /// <summary>Custom songs by song id.</summary>
-        internal static readonly Dictionary<ushort, ChartInfo> ById =
-            new Dictionary<ushort, ChartInfo>();
-
-        private static readonly Dictionary<string, ushort> ByBaseName =
-            new Dictionary<string, ushort>(StringComparer.Ordinal);
-
-        /// <summary>Song id for a custom song base name.</summary>
         internal static bool TryIdOf(string baseName, out ushort id)
         {
             id = 0;
             return baseName != null && ByBaseName.TryGetValue(baseName, out id);
         }
 
-        /// <summary>Which difficulty each song's illustrator entry currently shows.</summary>
-        private static readonly Dictionary<ushort, int> IllustratorShown = new Dictionary<ushort, int>();
-
-        /// <summary>
-        /// The difficulty flags, in the order <c>chart[0..3]</c> is written: Minimal, Evolved,
-        /// Ultimate, Forbidden.
-        /// </summary>
-        private static readonly byte[] DifficultyFlags = { 1, 2, 4, 8 };
-
-        /// <summary>The index <c>chart[0..3]</c> a difficulty flag names, or -1 for anything else.</summary>
-        internal static int DifficultyIndexOf(byte flag)
+        /// <summary>The shipped "all" pack ID whose visuals the root custom pack copies.</summary>
+        internal static int GamePicturePackId()
         {
-            for (int i = 0; i < DifficultyFlags.Length; i++)
-                if (DifficultyFlags[i] == flag) return i;
+            if (_gamePicturePackId != int.MinValue) return _gamePicturePackId;
+            if (!TryGetAssets(out _, out IntPtr packData)) return -1;
+
+            IntPtr method = GameSchema.PackDataTryGetBySlug;
+            IntPtr code = GameSchema.CodeOf(method);
+            if (code == IntPtr.Zero) return -1;
+
+            IntPtr slug = IL2CPP.ManagedStringToIl2Cpp("all");
+            ushort packId = 0;
+            var fn = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr*, ushort*, IntPtr, byte>)code;
+            if (fn(packData, &slug, &packId, method) != 0)
+                return _gamePicturePackId = packId;
+
+            Diagnostics.Error("the In Falsus pack could not be found; its pictures cannot be supplied");
             return -1;
         }
 
-        /// <summary>A difficulty flag different from <paramref name="flag"/>.</summary>
-        internal static byte OtherDifficultyFlag(byte flag) =>
-            flag == DifficultyFlags[0] ? DifficultyFlags[1] : DifficultyFlags[0];
+        /// <summary>Maps a ChartDifficultyFlag byte to chart slot index 0..3, or -1.</summary>
+        internal static int DifficultyIndexOf(byte flag)
+        {
+            byte[] flags = EnsureDifficultyFlags();
+            for (int i = 0; i < flags.Length; i++)
+                if (flags[i] == flag) return i;
+            return -1;
+        }
 
-        private static int _songDataField = int.MinValue;
-        private static int _packDataField = int.MinValue;
-        private static bool _unusable;
+        private static byte[] EnsureDifficultyFlags()
+        {
+            if (_difficultyFlags != null) return _difficultyFlags;
+            _difficultyFlags = new[]
+            {
+                (byte)FieldResolver.EnumValue("ChartDifficultyFlag", "Minimal"),
+                (byte)FieldResolver.EnumValue("ChartDifficultyFlag", "Evolved"),
+                (byte)FieldResolver.EnumValue("ChartDifficultyFlag", "Ultimate"),
+                (byte)FieldResolver.EnumValue("ChartDifficultyFlag", "Forbidden"),
+            };
+            return _difficultyFlags;
+        }
 
-        /// <summary>Whether this run has to give up on the game's tables.</summary>
-        internal static bool Unusable => _unusable;
+        private static int EnsureRewardStyleSupress()
+        {
+            if (_rewardStyleSupress == int.MinValue)
+                _rewardStyleSupress = FieldResolver.EnumValue("RewardStyle", "Supress");
+            return _rewardStyleSupress;
+        }
 
-        /// <summary>The two game data objects, or false while they are not loaded.</summary>
+        private static void EnsureLocales()
+        {
+            if (_locEn >= 0) return;
+            _locEn = FieldResolver.EnumValue("Strings.Localization", "English");
+            _locJa = FieldResolver.EnumValue("Strings.Localization", "Japanese");
+            _locKo = FieldResolver.EnumValue("Strings.Localization", "Korean");
+            _locTc = FieldResolver.EnumValue("Strings.Localization", "ChineseTC");
+            _locSc = FieldResolver.EnumValue("Strings.Localization", "ChineseSC");
+        }
+
+        /// <summary>Returns the live SongData and PackData objects once loaded.</summary>
         internal static bool TryGetAssets(out IntPtr songData, out IntPtr packData)
         {
             songData = IntPtr.Zero;
@@ -202,28 +138,18 @@ namespace InFalsusChartLoader
 
             if (_unusable) return false;
 
-            IntPtr klass = FieldResolver.ClassPointer("DataAccess");
-            if (klass == IntPtr.Zero) return false;
-
-            IntPtr statics = FieldResolver.Statics(klass);
-            if (statics == IntPtr.Zero) return false;
-
-            if (_songDataField == int.MinValue)
-            {
-                _songDataField = FieldResolver.Field("DataAccess", "_JAb");
-                _packDataField = FieldResolver.Field("DataAccess", "_lAb");
-            }
-
-            if (_songDataField < 0 || _packDataField < 0)
+            GameSchema.EnsureInitialized();
+            if (GameSchema.DataAccessSongDataField == IntPtr.Zero ||
+                GameSchema.DataAccessPackDataField == IntPtr.Zero)
             {
                 _unusable = true;
-                Diagnostics.Error("the game's data assets could not be found by name in this build; " +
+                Diagnostics.Error("the game's data assets could not be found in this build; " +
                                   "no custom song will be registered");
                 return false;
             }
 
-            songData = Memory.Ptr(statics + _songDataField);
-            packData = Memory.Ptr(statics + _packDataField);
+            songData = RuntimeOffsets.ReadStaticPtr(GameSchema.DataAccessSongDataField);
+            packData = RuntimeOffsets.ReadStaticPtr(GameSchema.DataAccessPackDataField);
 
             if (!Memory.LooksLikeObject(songData) || !Memory.LooksLikeObject(packData)) return false;
 
@@ -236,22 +162,22 @@ namespace InFalsusChartLoader
             return true;
         }
 
-        /// <summary>The names the shipped songs already carry.</summary>
+        /// <summary>Returns the base names of all shipped songs.</summary>
         internal static HashSet<string> ShippedNames()
         {
             var names = new HashSet<string>(StringComparer.Ordinal);
-
             if (!TryGetAssets(out IntPtr songData, out _)) return names;
 
             IntPtr songs = Memory.Ptr(songData + SongDataAllSongs);
             if (!Memory.LooksLikeObject(songs)) return names;
 
-            int count = Memory.I32(songs + Offsets.Runtime.ArrayLength) - ById.Count;
+            int count = RuntimeOffsets.ArrayLength(songs) - ById.Count;
             if (count < 0) count = 0;
 
+            int dataOffset = RuntimeOffsets.ArrayDataOffset;
             for (int i = 0; i < count; i++)
             {
-                IntPtr slot = songs + Offsets.Runtime.ArrayDataOffset + i * SongInfoSize;
+                IntPtr slot = songs + dataOffset + i * SongInfoSize;
                 string text = Memory.Text(Memory.Ptr(slot + SongInfoBaseName));
                 if (text != null) names.Add(text);
             }
@@ -259,22 +185,23 @@ namespace InFalsusChartLoader
             return names;
         }
 
-        /// <summary>Settles every song's name and refuses the ones the game already has.</summary>
-        internal static List<ChartInfo> SettleNames(List<ChartInfo> charts, IntPtr songData)        {
+        /// <summary>Filters out custom songs whose base names collide with shipped songs.</summary>
+        internal static List<ChartInfo> SettleNames(List<ChartInfo> charts, IntPtr songData)
+        {
             var admitted = new List<ChartInfo>(charts.Count);
 
             IntPtr songs = Memory.Ptr(songData + SongDataAllSongs);
-            int count = Memory.LooksLikeObject(songs) ? Memory.I32(songs + Offsets.Runtime.ArrayLength) : 0;
-
+            int count = RuntimeOffsets.ArrayLength(songs);
             var taken = new HashSet<string>(StringComparer.Ordinal);
 
             const int SlotsToCheck = 4;
             int stride = SongInfoSize;
+            int dataOffset = RuntimeOffsets.ArrayDataOffset;
             long byteLength = Memory.ArrayBytes(songs);
 
             for (int i = 0; i < count && byteLength > 0 && (long)(i + 1) * stride <= byteLength; i++)
             {
-                IntPtr slot = songs + Offsets.Runtime.ArrayDataOffset + i * stride;
+                IntPtr slot = songs + dataOffset + i * stride;
 
                 ushort id = Memory.U16(slot + SongInfoId);
                 if (i < SlotsToCheck && id != 0 && id != (ushort)i)
@@ -301,21 +228,20 @@ namespace InFalsusChartLoader
 
                 taken.Add(chart.BaseName);
                 admitted.Add(chart);
-
                 ChartCatalog.Adopt(chart);
             }
 
             return admitted;
         }
 
-        /// <summary>Rebuilds the custom tail of the song table in id order.</summary>
+        /// <summary>Rebuilds the custom tail of SongData and PackData and refreshes game indexes.</summary>
         internal static int ReplaceCustoms(IntPtr songData, IntPtr packData, List<ChartInfo> charts,
                                            List<PackManifest> packs)
         {
             IntPtr oldSongs = Memory.Ptr(songData + SongDataAllSongs);
             if (!Memory.LooksLikeObject(oldSongs)) { Diagnostics.Warn("SongData has no song array"); return 0; }
 
-            int oldCount = Memory.I32(oldSongs + Offsets.Runtime.ArrayLength);
+            int oldCount = RuntimeOffsets.ArrayLength(oldSongs);
             if (oldCount <= 0) { Diagnostics.Warn("SongData has no songs to take a template from"); return 0; }
 
             int shipped = oldCount - ById.Count;
@@ -347,30 +273,29 @@ namespace InFalsusChartLoader
                     for (int i = 0; i < group.Songs.Count; i++)
                         placement[group.Songs[i]] = (group, i);
 
-                if (!GrowAvailability(songData, newCount)) return 0;
-
                 IntPtr songs = Root(NewArray(oldSongs, newCount));
                 if (songs == IntPtr.Zero) return 0;
 
                 int stride = SongInfoSize;
+                int dataOffset = RuntimeOffsets.ArrayDataOffset;
                 long shippedBytes = (long)shipped * stride;
                 if (shippedBytes > 0)
                 {
-                    Buffer.MemoryCopy((void*)(oldSongs + Offsets.Runtime.ArrayDataOffset),
-                                      (void*)(songs + Offsets.Runtime.ArrayDataOffset),
+                    Buffer.MemoryCopy((void*)(oldSongs + dataOffset),
+                                      (void*)(songs + dataOffset),
                                       shippedBytes, shippedBytes);
                 }
 
                 ChartCatalog.Reset();
                 JacketCatalog.BeginRebuild();
 
+                int suppress = EnsureRewardStyleSupress();
                 for (int i = 0; i < charts.Count; i++)
                 {
                     int id = shipped + i;
-                    IntPtr slot = (IntPtr)((long)songs + Offsets.Runtime.ArrayDataOffset + (long)id * stride);
+                    IntPtr slot = (IntPtr)((long)songs + dataOffset + (long)id * stride);
 
-                    Buffer.MemoryCopy((void*)(oldSongs + Offsets.Runtime.ArrayDataOffset), (void*)slot,
-                                      stride, stride);
+                    Buffer.MemoryCopy((void*)(oldSongs + dataOffset), (void*)slot, stride, stride);
 
                     Memory.WritePtr(slot + SongInfoTitleReading, BuildReadings(titleTemplate, charts[i].Names));
                     Memory.WritePtr(slot + SongInfoArtistReading, Str(charts[i].Composer));
@@ -381,7 +306,10 @@ namespace InFalsusChartLoader
                     Memory.WriteF32(slot + SongInfoPreviewStart, charts[i].PreviewStart);
                     Memory.WriteF32(slot + SongInfoPreviewEnd, charts[i].PreviewEnd);
 
-                    Memory.WriteI32(slot + SongInfoRewardStyle, RewardStyleSupress);
+                    if (suppress >= 0) Memory.WriteI32(slot + SongInfoRewardStyle, suppress);
+                    if (Offsets.Song.Copyright >= 0) Memory.WritePtr(slot + Offsets.Song.Copyright, IntPtr.Zero);
+                    if (Offsets.Song.IsDiveRecord >= 0) Memory.WriteU8(slot + Offsets.Song.IsDiveRecord, 0);
+                    if (Offsets.Song.DiveRecordIndex >= 0) Memory.WriteI32(slot + Offsets.Song.DiveRecordIndex, 0);
 
                     IntPtr chartInfos = BuildCharts(chartTemplate, charts[i]);
                     Memory.WritePtr(slot + SongInfoCharts, chartInfos);
@@ -435,7 +363,6 @@ namespace InFalsusChartLoader
             }
         }
 
-        /// <summary>One pack row while the custom pack table is being rebuilt.</summary>
         private sealed class PackGroup
         {
             internal ushort PackId;
@@ -443,18 +370,14 @@ namespace InFalsusChartLoader
             internal IntPtr SongIds;
         }
 
-        /// <summary>The game pack id assigned to each live custom pack identity.</summary>
-        internal static readonly Dictionary<(bool GamePictures, string Id), ushort> PackIds =
-            new Dictionary<(bool, string), ushort>();
+        internal static readonly Dictionary<(bool GamePictures, string Id), ushort> PackIds = new();
 
-        /// <summary>Groups the songs by their pack and gives every non-empty pack its id.</summary>
-        private static List<PackGroup> BuildGroups(IntPtr packData, List<ChartInfo> charts,
-                                                   List<PackManifest> packs)
+        private static List<PackGroup> BuildGroups(IntPtr packData, List<ChartInfo> charts, List<PackManifest> packs)
         {
             IntPtr oldPacks = Memory.Ptr(packData + PackDataPacks);
             if (!Memory.LooksLikeObject(oldPacks)) { Diagnostics.Warn("PackData has no pack array"); return null; }
 
-            int oldCount = Memory.I32(oldPacks + Offsets.Runtime.ArrayLength);
+            int oldCount = RuntimeOffsets.ArrayLength(oldPacks);
             int next = NextPackId(oldPacks, oldCount);
 
             var wanted = new HashSet<(bool GamePictures, string Id)>();
@@ -474,7 +397,6 @@ namespace InFalsusChartLoader
                                       "were not written");
                     return null;
                 }
-
                 songs.Add(chart);
             }
 
@@ -503,11 +425,7 @@ namespace InFalsusChartLoader
                 }
 
                 pack.PackId = packId;
-                groups.Add(new PackGroup
-                {
-                    PackId = packId,
-                    Songs = songs,
-                });
+                groups.Add(new PackGroup { PackId = packId, Songs = songs });
                 LivePacks[packId] = pack;
             }
 
@@ -520,45 +438,37 @@ namespace InFalsusChartLoader
             return groups;
         }
 
-        /// <summary>The first pack id above every live row's id.</summary>
         private static int NextPackId(IntPtr packs, int count)
         {
             int next = 0;
-
+            int dataOffset = RuntimeOffsets.ArrayDataOffset;
             for (int i = 0; i < count; i++)
             {
-                int id = Memory.U16(packs + Offsets.Runtime.ArrayDataOffset + i * PackInfoSize + PackInfoId);
+                int id = Memory.U16(packs + dataOffset + i * PackInfoSize + PackInfoId);
                 if (id >= next) next = id + 1;
             }
-
             return next;
         }
 
-        /// <summary>Whether a pack row is one this mod wrote.</summary>
-        private static bool IsCustomRow(IntPtr row)
-        {
-            IntPtr slug = Memory.Ptr(row + PackInfoSlug);
-            return string.Equals(Memory.Text(slug, 16), "custom", StringComparison.Ordinal);
-        }
+        private static bool IsCustomRow(IntPtr row) =>
+            string.Equals(Memory.Text(Memory.Ptr(row + PackInfoSlug), 16), "custom", StringComparison.Ordinal);
 
-        /// <summary>Writes the custom packs, then the game's own rows, into the live pack table.</summary>
         private static bool WritePackTable(IntPtr packData, List<PackGroup> groups)
         {
             IntPtr oldPacks = Memory.Ptr(packData + PackDataPacks);
             if (!Memory.LooksLikeObject(oldPacks)) { Diagnostics.Warn("PackData has no pack array"); return false; }
 
-            int oldCount = Memory.I32(oldPacks + Offsets.Runtime.ArrayLength);
+            int oldCount = RuntimeOffsets.ArrayLength(oldPacks);
             int stride = PackInfoSize;
+            int dataOffset = RuntimeOffsets.ArrayDataOffset;
 
-            int official = 0;
             IntPtr template = IntPtr.Zero;
             var officialRows = new List<IntPtr>();
             for (int i = 0; i < oldCount; i++)
             {
-                IntPtr row = oldPacks + Offsets.Runtime.ArrayDataOffset + i * stride;
+                IntPtr row = oldPacks + dataOffset + i * stride;
                 if (IsCustomRow(row)) continue;
 
-                official++;
                 officialRows.Add(row);
                 if (template == IntPtr.Zero) template = row;
             }
@@ -570,20 +480,16 @@ namespace InFalsusChartLoader
                 return false;
             }
 
-            int total = groups.Count + official;
-            IntPtr fresh = NewArray(oldPacks, total);
+            IntPtr fresh = Root(NewArray(oldPacks, groups.Count + officialRows.Count));
             if (fresh == IntPtr.Zero) return false;
 
             int at = 0;
-
-            // Keeps the game's head row first, then the mod's packs, then the game's other packs.
-            Buffer.MemoryCopy((void*)officialRows[0],
-                              (void*)(fresh + Offsets.Runtime.ArrayDataOffset), stride, stride);
+            Buffer.MemoryCopy((void*)officialRows[0], (void*)(fresh + dataOffset), stride, stride);
             at++;
 
             foreach (PackGroup group in groups)
             {
-                IntPtr destination = fresh + Offsets.Runtime.ArrayDataOffset + at * stride;
+                IntPtr destination = fresh + dataOffset + at * stride;
                 Buffer.MemoryCopy((void*)template, (void*)destination, stride, stride);
 
                 Memory.WriteU16(destination + PackInfoId, group.PackId);
@@ -596,128 +502,74 @@ namespace InFalsusChartLoader
 
             for (int i = 1; i < officialRows.Count; i++)
             {
-                IntPtr destination = fresh + Offsets.Runtime.ArrayDataOffset + at * stride;
+                IntPtr destination = fresh + dataOffset + at * stride;
                 Buffer.MemoryCopy((void*)officialRows[i], (void*)destination, stride, stride);
                 at++;
             }
 
             Memory.WritePtr(packData + PackDataPacks, fresh);
-            Root(fresh);
             PackSetup.RefreshLookup(packData);
             return true;
         }
 
 #if DEBUG
-        /// <summary>How many songs the live table holds, or -1.</summary>
         internal static int AllSongCount()
         {
             if (!TryGetAssets(out IntPtr songData, out _)) return -1;
-
             IntPtr songs = Memory.Ptr(songData + SongDataAllSongs);
-            return Memory.LooksLikeObject(songs) ? Memory.I32(songs + Offsets.Runtime.ArrayLength) : -1;
+            return Memory.LooksLikeObject(songs) ? RuntimeOffsets.ArrayLength(songs) : -1;
         }
 
-        /// <summary>How many songs the rebuilt list holds, or -1.</summary>
         internal static int SongListLength()
         {
             if (!TryGetAssets(out IntPtr songData, out _)) return -1;
-
-            int field = FieldResolver.Lookup("SongData", "_ffb");
+            int field = GameSchema.SongDataFilteredSongsOffset;
             if (field < 0) return -1;
-
             IntPtr list = Memory.Ptr(songData + field);
-            return Memory.LooksLikeObject(list) ? Memory.I32(list + Offsets.Runtime.ArrayLength) : -1;
+            return Memory.LooksLikeObject(list) ? RuntimeOffsets.ArrayLength(list) : -1;
         }
-
 #endif
-        /// <summary>The live song-id array of one pack, or zero when it is not in the live table.</summary>
-        internal static IntPtr LivePackSongs(ushort packId)
-        {
-            if (!TryGetAssets(out IntPtr _, out IntPtr packData)) return IntPtr.Zero;
 
-            IntPtr packs = Memory.Ptr(packData + Offsets.PackData.Packs);
-            if (!Memory.LooksLikeObject(packs)) return IntPtr.Zero;
-
-            int count = Memory.I32(packs + Offsets.Runtime.ArrayLength);
-            for (int i = 0; i < count; i++)
-            {
-                IntPtr pack = packs + Offsets.Runtime.ArrayDataOffset + i * PackInfoSize;
-                if (Memory.U16(pack + PackInfoId) != packId) continue;
-
-                return Memory.Ptr(pack + PackInfoSongs);
-            }
-
-            return IntPtr.Zero;
-        }
-
-        /// <summary>
-        /// How many songs one pack holds in the live table. False when the table or the pack cannot
-        /// be read, which is not the same statement as a pack that holds none.
-        /// </summary>
+        /// <summary>Song count of a pack in the live table, or false when absent.</summary>
         internal static bool LivePackSongCount(ushort packId, out int count)
         {
             count = 0;
-            if (!TryGetAssets(out IntPtr _, out IntPtr packData)) return false;
+            if (!TryGetAssets(out _, out IntPtr packData)) return false;
 
             IntPtr packs = Memory.Ptr(packData + Offsets.PackData.Packs);
             if (!Memory.LooksLikeObject(packs)) return false;
 
-            int rows = Memory.I32(packs + Offsets.Runtime.ArrayLength);
+            int rows = RuntimeOffsets.ArrayLength(packs);
+            int dataOffset = RuntimeOffsets.ArrayDataOffset;
             for (int i = 0; i < rows; i++)
             {
-                IntPtr pack = packs + Offsets.Runtime.ArrayDataOffset + i * PackInfoSize;
+                IntPtr pack = packs + dataOffset + i * PackInfoSize;
                 if (Memory.U16(pack + PackInfoId) != packId) continue;
 
                 IntPtr songs = Memory.Ptr(pack + PackInfoSongs);
-                count = Memory.LooksLikeObject(songs) ? Memory.I32(songs + Offsets.Runtime.ArrayLength) : 0;
+                count = RuntimeOffsets.ArrayLength(songs);
                 return true;
             }
 
             return false;
         }
 
-        /// <summary>Copies the live row of a pack over a saved copy of it.</summary>
-        internal static bool CopyPackTo(IntPtr destination, ushort packId)
-        {
-            if (!TryGetAssets(out IntPtr _, out IntPtr packData)) return false;
-            if (!Memory.LooksLikeObject(destination)) return false;
-
-            IntPtr packs = Memory.Ptr(packData + Offsets.PackData.Packs);
-            if (!Memory.LooksLikeObject(packs)) return false;
-
-            int count = Memory.I32(packs + Offsets.Runtime.ArrayLength);
-            for (int i = 0; i < count; i++)
-            {
-                IntPtr pack = packs + Offsets.Runtime.ArrayDataOffset + i * PackInfoSize;
-                if (Memory.U16(pack + PackInfoId) != packId) continue;
-
-                Buffer.MemoryCopy((void*)pack, (void*)destination, PackInfoSize, PackInfoSize);
-                return true;
-            }
-
-            return false;
-        }
-
-        /// <summary>The illustrator to show for one difficulty.</summary>
         private static string IllustratorOf(ChartInfo info, int difficulty) =>
             info.Illustrators == null ? string.Empty : info.Illustrators[difficulty];
 
-        /// <summary>Whether the four illustrators are not all the same.</summary>
         private static bool VariesByDifficulty(ChartInfo info)
         {
             string[] names = info.Illustrators;
             if (names == null) return false;
-
             for (int i = 1; i < names.Length; i++)
                 if (names[i] != names[0]) return true;
             return false;
         }
 
-        /// <summary>Puts the applied difficulty's illustrator into the localisation entry.</summary>
+        /// <summary>Updates the song's illustrator text for the selected difficulty when illustrators differ.</summary>
         internal static void ShowIllustrator(ushort songId, byte difficultyFlag)
         {
             int difficulty = DifficultyIndexOf(difficultyFlag);
-
             if (difficulty < 0) return;
             if (!ById.TryGetValue(songId, out ChartInfo info)) return;
             if (!VariesByDifficulty(info)) return;
@@ -727,31 +579,26 @@ namespace InFalsusChartLoader
                 IllustratorShown[songId] = difficulty;
         }
 
-        /// <summary>Makes the game re-derive the lists it builds from <c>allSongInfo</c>.</summary>
         private static void Refresh(IntPtr songData)
         {
             Memory.WritePtr(songData + SongDataNameIndex, IntPtr.Zero);
+            Memory.WritePtr(songData + SongDataAvailability, IntPtr.Zero);
 
-            IntPtr klass = FieldResolver.ClassPointer("SongData");
-            if (klass == IntPtr.Zero) { Diagnostics.Error("SongData could not be found; the new songs will not show"); return; }
-
-            IntPtr method = Il2CppInterop.Runtime.IL2CPP.il2cpp_class_get_method_from_name(klass, "_yOA", 0);
+            IntPtr method = MethodResolver.MethodInfoOf("SongData", "OnAfterDeserialize", 0);
             if (method == IntPtr.Zero)
             {
-                Diagnostics.Error("SongData._yOA could not be found; the new songs will not show");
+                Diagnostics.Error("SongData.OnAfterDeserialize could not be found; the new songs will not show");
                 return;
             }
 
             IntPtr raised = IntPtr.Zero;
-            Il2CppInterop.Runtime.IL2CPP.il2cpp_runtime_invoke(method, songData, null, ref raised);
-
+            IL2CPP.il2cpp_runtime_invoke(method, songData, null, ref raised);
             if (raised != IntPtr.Zero)
                 Diagnostics.Error($"the game's song list refresh raised: {Raised.Text(raised)}");
 
             Diagnostics.Info("song list rebuilt");
         }
 
-        /// <summary>A title-reading array with one text per game locale.</summary>
         private static IntPtr BuildReadings(IntPtr template, string[] names)
         {
             if (!Memory.LooksLikeObject(template)) return IntPtr.Zero;
@@ -761,7 +608,7 @@ namespace InFalsusChartLoader
                 return IntPtr.Zero;
             }
 
-            int locales = Memory.I32(template + Offsets.Runtime.ArrayLength);
+            int locales = RuntimeOffsets.ArrayLength(template);
             if (locales <= 0 || locales > LocaleLimit)
             {
                 Diagnostics.Warn($"the shipped title readings hold no locale count ({locales}); " +
@@ -772,57 +619,53 @@ namespace InFalsusChartLoader
             IntPtr array = NewArray(template, locales);
             if (array == IntPtr.Zero) return IntPtr.Zero;
 
+            EnsureLocales();
+            int dataOffset = RuntimeOffsets.ArrayDataOffset;
             for (int i = 0; i < locales; i++)
-            {
-                IntPtr value = Str(ReadingFor(names, i));
-                Memory.WritePtr(array + Offsets.Runtime.ArrayDataOffset + i * IntPtr.Size, value);
-            }
+                Memory.WritePtr(array + dataOffset + i * IntPtr.Size, Str(ReadingFor(names, i)));
 
             return Root(array);
         }
 
-        /// <summary>The name for one `Strings.Localization` index.</summary>
         private static string ReadingFor(string[] names, int locale)
         {
-            switch (locale)
-            {
-                case 1: return names[2];   // English
-                case 2: return names[3];   // Japanese
-                case 3: return names[4];   // Korean
-                case 4: return names[1];   // Traditional Chinese
-                case 5: return names[0];   // Simplified Chinese
-                default: return names[2];  // Unset, and anything past the enum
-            }
+            if (locale == _locEn) return names[2];
+            if (locale == _locJa) return names[3];
+            if (locale == _locKo) return names[4];
+            if (locale == _locTc) return names[1];
+            if (locale == _locSc) return names[0];
+            return names[2];
         }
 
-        /// <summary>The per-difficulty records for one song.</summary>
         private static IntPtr BuildCharts(IntPtr template, ChartInfo info)
         {
             IntPtr array = NewArray(template, ChartInfo.Difficulties);
             if (array == IntPtr.Zero) return IntPtr.Zero;
 
-            IntPtr source = template + Offsets.Runtime.ArrayDataOffset;
+            byte[] flags = EnsureDifficultyFlags();
+            int dataOffset = RuntimeOffsets.ArrayDataOffset;
+            IntPtr source = template + dataOffset;
 
             for (int d = 0; d < ChartInfo.Difficulties; d++)
             {
-                IntPtr slot = array + Offsets.Runtime.ArrayDataOffset + d * ChartInfoSize;
+                IntPtr slot = array + dataOffset + d * ChartInfoSize;
                 Buffer.MemoryCopy((void*)source, (void*)slot, ChartInfoSize, ChartInfoSize);
 
                 if (info.NoChart[d])
                 {
                     Memory.WritePtr(slot + ChartInfoId, Str(info.BaseName + "_" + (d + 1)));
                     Memory.WriteU8(slot + ChartInfoAvailable, 0);
-                    Memory.WriteU8(slot + ChartInfoDifficulty, DifficultyFlags[d]);
+                    Memory.WriteU8(slot + ChartInfoDifficulty, flags[d]);
                 }
                 else
                 {
                     Memory.WritePtr(slot + ChartInfoId, Str(Path.GetFileName(info.ChartPaths[d])));
                     Memory.WriteU8(slot + ChartInfoAvailable, 1);
-                    Memory.WriteU8(slot + ChartInfoDifficulty, DifficultyFlags[d]);
+                    Memory.WriteU8(slot + ChartInfoDifficulty, flags[d]);
                 }
 
-                Memory.WritePtr(slot + ChartInfoDesigner, Str(info.Charters[d] ?? string.Empty));
-
+                string charter = info.Charters[d] ?? string.Empty;
+                Memory.WritePtr(slot + ChartInfoDesigner, BuildChartDesigner(charter));
                 Memory.WritePtr(slot + ChartInfoJacketDesigner, Str(IllustratorOf(info, d)));
 
                 int? level = info.Level[d];
@@ -836,41 +679,46 @@ namespace InFalsusChartLoader
             return Root(array);
         }
 
-        /// <summary>What the category screen was built from, so a structural change redraws it.</summary>
-        internal static string PackScreenSignature()
+        private static IntPtr BuildChartDesigner(string charter)
         {
-            var parts = new List<string>();
-            var packs = new List<PackManifest>(LivePacks.Values);
-            packs.Sort((left, right) => left.PackId.CompareTo(right.PackId));
-            foreach (PackManifest pack in packs)
-                parts.Add($"p{pack.PackId}:{pack.Id}:{string.Join(",", pack.Names)}:{string.Join(",", pack.JacketPaths)}");
+            if (_stringClass == IntPtr.Zero && !InteropTypeIndex.Resolve("System.String", out _stringClass))
+                return IntPtr.Zero;
 
-            parts.Add($"v{PackVisuals.Revision}");
-            return string.Join("|", parts);
+            if (string.IsNullOrEmpty(charter))
+                return Root(IL2CPP.il2cpp_array_new(_stringClass, 0));
+
+            IntPtr arr = IL2CPP.il2cpp_array_new(_stringClass, 1);
+            if (arr != IntPtr.Zero)
+                Memory.WritePtr(arr + RuntimeOffsets.ArrayDataOffset, Str(charter));
+            return Root(arr);
         }
 
-        /// <summary>A `SongId[]` holding the ids this mod handed out.</summary>
         private static IntPtr AllocateSongIds(IntPtr packData, int count)
         {
             IntPtr packs = Memory.Ptr(packData + PackDataPacks);
-            int packCount = Memory.I32(packs + Offsets.Runtime.ArrayLength);
-            if (packCount <= 0) { Diagnostics.Warn("PackData has no packs to take a template from"); return IntPtr.Zero; }
+            if (RuntimeOffsets.ArrayLength(packs) <= 0)
+            {
+                Diagnostics.Warn("PackData has no packs to take a template from");
+                return IntPtr.Zero;
+            }
 
-            IntPtr firstPack = packs + Offsets.Runtime.ArrayDataOffset;
-            IntPtr template = Memory.Ptr(firstPack + PackInfoSongs);
-            if (!Memory.LooksLikeObject(template)) { Diagnostics.Warn("a shipped pack has no song ids"); return IntPtr.Zero; }
+            IntPtr template = Memory.Ptr(packs + RuntimeOffsets.ArrayDataOffset + PackInfoSongs);
+            if (!Memory.LooksLikeObject(template))
+            {
+                Diagnostics.Warn("a shipped pack has no song ids");
+                return IntPtr.Zero;
+            }
 
             return Root(NewArray(template, count));
         }
 
-        /// <summary>The first song's `ChartInfos` array object.</summary>
         private static IntPtr FirstCharts(IntPtr songs, int count)
         {
+            int dataOffset = RuntimeOffsets.ArrayDataOffset;
             for (int i = 0; i < count; i++)
             {
-                IntPtr charts = Memory.Ptr(songs + Offsets.Runtime.ArrayDataOffset + i * SongInfoSize + SongInfoCharts);
-                if (Memory.LooksLikeObject(charts) &&
-                    Memory.I32(charts + Offsets.Runtime.ArrayLength) >= ChartInfo.Difficulties)
+                IntPtr charts = Memory.Ptr(songs + dataOffset + i * SongInfoSize + SongInfoCharts);
+                if (RuntimeOffsets.ArrayLength(charts) >= ChartInfo.Difficulties)
                     return charts;
             }
 
@@ -878,15 +726,13 @@ namespace InFalsusChartLoader
             return IntPtr.Zero;
         }
 
-        /// <summary>The first shipped title-reading array.</summary>
         private static IntPtr FirstReadings(IntPtr songs, int count)
         {
+            int dataOffset = RuntimeOffsets.ArrayDataOffset;
             for (int i = 0; i < count; i++)
             {
-                IntPtr readings = Memory.Ptr(songs + Offsets.Runtime.ArrayDataOffset +
-                                             i * SongInfoSize + SongInfoTitleReading);
-                if (Memory.LooksLikeObject(readings) &&
-                    Memory.I32(readings + Offsets.Runtime.ArrayLength) > 0)
+                IntPtr readings = Memory.Ptr(songs + dataOffset + i * SongInfoSize + SongInfoTitleReading);
+                if (RuntimeOffsets.ArrayLength(readings) > 0)
                     return readings;
             }
 
@@ -894,10 +740,10 @@ namespace InFalsusChartLoader
             return IntPtr.Zero;
         }
 
-        /// <summary>An array of the same element type, larger, with the old contents copied.</summary>
+        /// <summary>Allocates a larger array of the same element type and copies existing entries.</summary>
         internal static IntPtr GrowArray(IntPtr like, int count)
         {
-            int oldCount = Memory.I32(like + Offsets.Runtime.ArrayLength);
+            int oldCount = RuntimeOffsets.ArrayLength(like);
             IntPtr grown = NewArray(like, count);
             if (grown == IntPtr.Zero) return IntPtr.Zero;
 
@@ -905,24 +751,21 @@ namespace InFalsusChartLoader
             if (stride <= 0) return IntPtr.Zero;
 
             long bytes = (long)oldCount * stride;
+            int dataOffset = RuntimeOffsets.ArrayDataOffset;
             if (bytes > 0)
-            {
-                Buffer.MemoryCopy((void*)(like + Offsets.Runtime.ArrayDataOffset),
-                                  (void*)(grown + Offsets.Runtime.ArrayDataOffset), bytes, bytes);
-            }
+                Buffer.MemoryCopy((void*)(like + dataOffset), (void*)(grown + dataOffset), bytes, bytes);
 
-            Il2CppInterop.Runtime.IL2CPP.il2cpp_gchandle_new(grown, false);
-            return grown;
+            return Root(grown);
         }
 
-        /// <summary>An array of the same element type as <paramref name="like"/>, empty.</summary>
+        /// <summary>Allocates an empty array of the same element type.</summary>
         internal static IntPtr NewArray(IntPtr like, int count)
         {
-            IntPtr klass = Il2CppInterop.Runtime.IL2CPP.il2cpp_object_get_class(like);
-            IntPtr element = Il2CppInterop.Runtime.IL2CPP.il2cpp_class_get_element_class(klass);
+            IntPtr klass = IL2CPP.il2cpp_object_get_class(like);
+            IntPtr element = IL2CPP.il2cpp_class_get_element_class(klass);
             if (element == IntPtr.Zero) { Diagnostics.Warn("an array has no element class"); return IntPtr.Zero; }
 
-            IntPtr array = Il2CppInterop.Runtime.IL2CPP.il2cpp_array_new(element, (ulong)count);
+            IntPtr array = IL2CPP.il2cpp_array_new(element, (ulong)count);
             if (array == IntPtr.Zero) Diagnostics.Warn($"could not allocate an array of {count}");
             return array;
         }
@@ -930,32 +773,28 @@ namespace InFalsusChartLoader
         private static int ElementStride(IntPtr array, int count)
         {
             if (count <= 0) return 0;
-            long bytes = Il2CppInterop.Runtime.IL2CPP.il2cpp_array_get_byte_length(array);
-            return (int)(bytes / count);
+            return (int)(IL2CPP.il2cpp_array_get_byte_length(array) / (ulong)count);
         }
 
         private static void WriteSongId(IntPtr array, int index, ushort value) =>
-            Memory.WriteU16(array + Offsets.Runtime.ArrayDataOffset + index * 2, value);
+            Memory.WriteU16(array + RuntimeOffsets.ArrayDataOffset + index * GameSchema.SongIdSize, value);
 
-        /// <summary>A managed string as an IL2CPP one.</summary>
         private static IntPtr Str(string text) =>
-            Root(Il2CppInterop.Runtime.IL2CPP.ManagedStringToIl2Cpp(text));
+            Root(IL2CPP.ManagedStringToIl2Cpp(text));
 
-        private static List<IntPtr> _activeHandles = new List<IntPtr>();
-        private static readonly List<IntPtr> _retiredHandles = new List<IntPtr>();
+        private static List<IntPtr> _activeHandles = new();
+        private static readonly List<IntPtr> _retiredHandles = new();
         private static List<IntPtr> _buildingHandles;
 
-        /// <summary>Releases retired GC handles.</summary>
         internal static void ReleaseRetired() => ReleaseHandles(_retiredHandles);
 
-        /// <summary>Keeps a mod-created IL2CPP object alive while the game holds it.</summary>
         private static IntPtr Root(IntPtr value)
         {
             if (value != IntPtr.Zero)
             {
-                IntPtr handle = Il2CppInterop.Runtime.IL2CPP.il2cpp_gchandle_new(value, false);
-                if (handle != IntPtr.Zero && _buildingHandles != null)
-                    _buildingHandles.Add(handle);
+                IntPtr handle = IL2CPP.il2cpp_gchandle_new(value, false);
+                if (handle != IntPtr.Zero)
+                    (_buildingHandles ?? _activeHandles).Add(handle);
             }
             return value;
         }
@@ -963,7 +802,7 @@ namespace InFalsusChartLoader
         private static void ReleaseHandles(List<IntPtr> handles)
         {
             foreach (IntPtr handle in handles)
-                Il2CppInterop.Runtime.IL2CPP.il2cpp_gchandle_free(handle);
+                IL2CPP.il2cpp_gchandle_free(handle);
             handles.Clear();
         }
     }

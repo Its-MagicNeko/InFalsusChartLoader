@@ -1,12 +1,12 @@
 using System;
 using System.Collections.Generic;
+using Il2CppInterop.Runtime;
 
 namespace InFalsusChartLoader
 {
-    /// <summary>The custom packs' five pictures, cloned from the game's own material rows.</summary>
+    /// <summary>Builds masked custom pack materials cloned from shipped pack slots.</summary>
     internal static unsafe class PackVisuals
     {
-        /// <summary>The material slots fed by each picture, in the format's slot order.</summary>
         private static readonly string[][] SlotGroups =
         {
             new[]
@@ -45,22 +45,17 @@ namespace InFalsusChartLoader
         private static int[][] _slotOffsets;
         private static int _firstSlot = Offsets.Unresolved;
 
-        /// <summary>One pack's built clones and the resolved picture paths they came from.</summary>
         private sealed class Entry
         {
             internal string[] Paths;
-            internal readonly List<IntPtr> Materials = new List<IntPtr>();
-            internal readonly List<IntPtr> Textures = new List<IntPtr>();
+            internal readonly List<IntPtr> Materials = new();
+            internal readonly List<IntPtr> Textures = new();
         }
 
-        private static readonly Dictionary<int, Entry> ByPack = new Dictionary<int, Entry>();
-        private static readonly List<IntPtr> RetiredMaterials = new List<IntPtr>();
-        private static readonly List<IntPtr> RetiredTextures = new List<IntPtr>();
+        private static readonly Dictionary<int, Entry> ByPack = new();
+        private static readonly List<IntPtr> RetiredMaterials = new();
+        private static readonly List<IntPtr> RetiredTextures = new();
 
-        /// <summary>Changes when a pack picture has to be rebuilt, so the screen knows to redraw.</summary>
-        internal static int Revision;
-
-        /// <summary>Builds a pack row's five picture groups from the game's own materials.</summary>
         internal static bool Rebuild(IntPtr packAssets, int packId, string[] jacketPaths, out string reason)
         {
             reason = null;
@@ -83,17 +78,15 @@ namespace InFalsusChartLoader
                 return false;
             }
 
-            int count = Memory.I32(table + Offsets.Runtime.ArrayLength);
-            int stride = count > 0
-                ? (int)(Il2CppInterop.Runtime.IL2CPP.il2cpp_array_get_byte_length(table) / count)
-                : 0;
+            int count = RuntimeOffsets.ArrayLength(table);
+            int stride = count > 0 ? (int)(IL2CPP.il2cpp_array_get_byte_length(table) / (ulong)count) : 0;
             if (stride <= 0 || packId >= count)
             {
                 reason = "the pack's visual row is not in the table";
                 return false;
             }
 
-            int sourceRow = Hooks.PackVisualRow(table, count, stride);
+            int sourceRow = PackSetup.PackVisualRow(table, count, stride);
             if (sourceRow < 0)
             {
                 reason = "no shipped pack row has its own large card and a backing picture to copy";
@@ -109,8 +102,9 @@ namespace InFalsusChartLoader
                     ? jacketPaths[i]
                     : resolved[0];
 
-            IntPtr source = table + Offsets.Runtime.ArrayDataOffset + sourceRow * stride;
-            IntPtr destination = table + Offsets.Runtime.ArrayDataOffset + packId * stride;
+            int dataOffset = RuntimeOffsets.ArrayDataOffset;
+            IntPtr source = table + dataOffset + sourceRow * stride;
+            IntPtr destination = table + dataOffset + packId * stride;
 
             if (ByPack.TryGetValue(packId, out Entry existing) &&
                 SamePaths(existing.Paths, resolved) &&
@@ -118,9 +112,7 @@ namespace InFalsusChartLoader
                 Memory.Ptr(destination + _firstSlot) == existing.Materials[0])
                 return true;
 
-            bool hadEntry = ByPack.ContainsKey(packId);
             Retire(packId);
-            if (hadEntry) Revision++;
 
             var entry = new Entry { Paths = resolved };
             var textures = new Dictionary<(string, IntPtr), IntPtr>();
@@ -136,7 +128,6 @@ namespace InFalsusChartLoader
                 }
 
                 int[] offsets = _slotOffsets[group];
-
                 for (int i = 0; i < offsets.Length; i++)
                 {
                     int offset = offsets[i];
@@ -180,17 +171,14 @@ namespace InFalsusChartLoader
             return true;
         }
 
-        /// <summary>Drops the packs that are no longer live.</summary>
         internal static void Prune(ICollection<int> keep)
         {
             var gone = new List<int>();
             foreach (int packId in ByPack.Keys)
                 if (!keep.Contains(packId)) gone.Add(packId);
-
             foreach (int packId in gone) Retire(packId);
         }
 
-        /// <summary>Drops a pack whose picture file changed, so the next pass builds it again.</summary>
         internal static void Forget(string path)
         {
             var gone = new List<int>();
@@ -203,21 +191,16 @@ namespace InFalsusChartLoader
                     break;
                 }
             }
-
             foreach (int packId in gone) Retire(packId);
-            if (gone.Count > 0) Revision++;
         }
 
-        /// <summary>Destroys every material and texture this file built.</summary>
         internal static void ReleaseAll()
         {
             foreach (Entry entry in ByPack.Values) RetireEntry(entry);
             ByPack.Clear();
-
             ReleaseRetired();
         }
 
-        /// <summary>Destroys the materials and textures the live packs no longer show.</summary>
         internal static void ReleaseRetired()
         {
             foreach (IntPtr material in RetiredMaterials) JacketFactory.ReleaseMaterial(material);
@@ -227,33 +210,25 @@ namespace InFalsusChartLoader
             RetiredTextures.Clear();
         }
 
-        /// <summary>Moves one pack's clones out of the live set.</summary>
         private static void Retire(int packId)
         {
             if (!ByPack.TryGetValue(packId, out Entry entry)) return;
-
             ByPack.Remove(packId);
             RetireEntry(entry);
         }
 
-        /// <summary>Moves one entry's clones and texture references to the retired lists.</summary>
         private static void RetireEntry(Entry entry)
         {
             if (entry == null) return;
-
             RetiredMaterials.AddRange(entry.Materials);
             entry.Materials.Clear();
-
             RetiredTextures.AddRange(entry.Textures);
             entry.Textures.Clear();
         }
 
-        /// <summary>Clones one source slot and puts one of the pack's pictures on the clone.</summary>
         private static bool CloneInto(IntPtr source, IntPtr destination, int offset, IntPtr texture,
                                       Entry entry, out string reason)
         {
-            reason = null;
-
             IntPtr clone = JacketFactory.CloneFrom(source, out reason);
             if (clone == IntPtr.Zero) return false;
 
@@ -268,7 +243,6 @@ namespace InFalsusChartLoader
             return true;
         }
 
-        /// <summary>Resolves every material slot offset once.</summary>
         private static bool ResolveSlots(out string reason)
         {
             reason = null;
@@ -296,14 +270,11 @@ namespace InFalsusChartLoader
             return true;
         }
 
-        /// <summary>Whether two resolved picture lists are the same.</summary>
         private static bool SamePaths(string[] left, string[] right)
         {
             if (left == null || right == null || left.Length != right.Length) return false;
-
             for (int i = 0; i < left.Length; i++)
                 if (!string.Equals(left[i], right[i], StringComparison.OrdinalIgnoreCase)) return false;
-
             return true;
         }
     }

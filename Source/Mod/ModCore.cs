@@ -4,37 +4,25 @@ using System.Threading.Tasks;
 
 namespace InFalsusChartLoader
 {
-    /// <summary>The mod: imports chart folders, installs hooks, and registers the songs.</summary>
+    /// <summary>Coordinates chart import, hook installation, song/pack registration, and shutdown.</summary>
     internal static class ModCore
     {
-        /// <summary>The mod's version, shared by both loader entries.</summary>
         internal const string Version = "0.4.0";
 
-        /// <summary>Concurrency options for asset loading.</summary>
-        internal static readonly ParallelOptions ParallelOptions = new ParallelOptions
+        internal static readonly ParallelOptions ParallelOptions = new()
         {
             MaxDegreeOfParallelism = Math.Max(1,
                 (int)Math.Round(Environment.ProcessorCount - 8.0 * Environment.ProcessorCount / (Environment.ProcessorCount + 24.0))),
         };
 
-        /// <summary>What was imported, waiting for the game's data to exist so it can be registered.</summary>
-        private static List<ChartInfo> _imported = new List<ChartInfo>();
-
-        /// <summary>The pack roots the last import found.</summary>
-        private static List<PackManifest> _importedPacks = new List<PackManifest>();
-
+        private static List<ChartInfo> _imported = new();
+        private static List<PackManifest> _importedPacks = new();
         private static bool _registered;
 
-        /// <summary>Whether the first registration has been attempted.</summary>
         internal static bool Registered => _registered;
-
-        /// <summary>Whether the first import found anything to register.</summary>
         internal static bool HasImported => _imported.Count > 0;
-
-        /// <summary>Marks the tables as ready after a reload registered them.</summary>
         internal static void MarkRegistered() => _registered = true;
 
-        /// <summary>Keeps the current model in step with what the reloader applied.</summary>
         internal static void Adopt(List<ChartInfo> charts, List<PackManifest> packs)
         {
             _imported = charts;
@@ -42,17 +30,11 @@ namespace InFalsusChartLoader
         }
 
 #if DEBUG
-        /// <summary>Frames seen, for the probe's timer.</summary>
         private static int _frames;
 #endif
 
-        /// <summary>Reports that the mod loaded.</summary>
-        internal static void Loaded()
-        {
-            Diagnostics.Load("InFalsusChartLoader loading...");
-        }
+        internal static void Loaded() => Diagnostics.Load("InFalsusChartLoader loading...");
 
-        /// <summary>Imports the chart folders and installs the hooks.</summary>
         internal static void Initialize()
         {
             try
@@ -64,8 +46,6 @@ namespace InFalsusChartLoader
                     return;
                 }
 
-                bool assetsReady = StreamingAssets.Resolve();
-
                 string root = ChartLibrary.Locate();
                 Diagnostics.Info($"charts folder: {root}");
 
@@ -76,13 +56,12 @@ namespace InFalsusChartLoader
                 Diagnostics.Load($"charts: {_imported.Count} imported, {_importedPacks.Count} pack(s)");
 
                 Reload.Start(root, _imported, _importedPacks);
-
                 Hooks.Install();
 
 #if DEBUG
                 SelectionRestoreProbe.Install();
                 PackButtonProbe.Install();
-                Probe.Startup(root, codecReady, assetsReady, Hooks.Installed, Hooks.Attempted);
+                Probe.Startup(root, codecReady, Hooks.Installed, Hooks.Attempted);
 #endif
             }
             catch (Exception e)
@@ -91,7 +70,6 @@ namespace InFalsusChartLoader
             }
         }
 
-        /// <summary>Registers the songs once the game's tables exist.</summary>
         internal static void Update()
         {
             VideoBackground.Follow();
@@ -100,7 +78,6 @@ namespace InFalsusChartLoader
 #if DEBUG
             if (++_frames % 600 == 0) Diagnostics.Info("probe: counters       " + Probe.Status());
 #endif
-
             if (_registered) return;
 
             try
@@ -123,7 +100,6 @@ namespace InFalsusChartLoader
                 PackSetup.TryGetVisuals(out IntPtr packAssetsForProbe);
                 Probe.Before(songData, packData, packAssetsForProbe);
 #endif
-
                 Diagnostics.Load(FieldResolver.Stats());
 
                 List<ChartInfo> named = SongCatalog.SettleNames(_imported, songData);
@@ -160,7 +136,6 @@ namespace InFalsusChartLoader
                 PackSetup.TryGetVisuals(out IntPtr packAssetsAfter);
                 Probe.After(songData, packData, packAssetsAfter, ready);
 #endif
-
                 Diagnostics.Load($"charts: {added} registered");
             }
             catch (Exception e)
@@ -174,7 +149,6 @@ namespace InFalsusChartLoader
             }
         }
 
-        /// <summary>Stops every detour. The loader calls this once, on the way out.</summary>
         internal static void Shutdown()
         {
 #if DEBUG
@@ -182,32 +156,21 @@ namespace InFalsusChartLoader
             PackButtonProbe.Uninstall();
 #endif
             Reload.Stop();
+            VideoBackground.Shutdown();
             PackVisuals.ReleaseAll();
             Hooks.Uninstall();
+            Selection.Shutdown();
         }
 
-        /// <summary>Registers audio for the songs and returns the ones that got it.</summary>
         private static List<ChartInfo> RegisterAudio(List<ChartInfo> charts)
         {
-            if (!StreamingAssets.Resolve())
-            {
-                Diagnostics.Error("the game's asset manager could not be reached; no custom audio can " +
-                                  "be registered, so no custom song can be played");
-                return new List<ChartInfo>();
-            }
-
-            var prepared = new AudioCodec.Prepared[charts.Count];
+            var prepared = new byte[charts.Count][];
             var reasons = new string[charts.Count];
 
             Parallel.For(0, charts.Count, ParallelOptions,
                 i => AudioCatalog.Prepare(charts[i].SongPath, out prepared[i], out reasons[i]));
 
-            int validCount = 0;
-            for (int i = 0; i < prepared.Length; i++)
-                if (prepared[i] != null) validCount++;
-            StreamingAssets.EnsureCapacity(validCount);
-
-            var ready = new List<ChartInfo>(validCount);
+            var ready = new List<ChartInfo>(charts.Count);
             for (int i = 0; i < charts.Count; i++)
             {
                 ChartInfo info = charts[i];
@@ -225,22 +188,20 @@ namespace InFalsusChartLoader
             return ready;
         }
 
-        /// <summary>Checks the charts a folder imports.</summary>
         internal static string Validate(ChartInfo info)
         {
-            byte[] scratch = new byte[32];
+            int tupleSize = ChartCodec.TupleSize;
+            if (tupleSize <= 0) return "the chart tuple size could not be read";
+
+            byte[] scratch = new byte[tupleSize];
             for (int d = 0; d < ChartInfo.Difficulties; d++)
             {
                 if (info.NoChart[d]) continue;
 
-                string path = info.ChartPaths[d];
-
-                string seed = info.ChartNames[d];
-
                 byte[] bytes;
                 try
                 {
-                    bytes = System.IO.File.ReadAllBytes(path);
+                    bytes = System.IO.File.ReadAllBytes(info.ChartPaths[d]);
                 }
                 catch (Exception e)
                 {
@@ -251,7 +212,7 @@ namespace InFalsusChartLoader
                 {
                     fixed (byte* tuple = scratch)
                     {
-                        if (!ChartCodec.TryDecode(bytes, seed, (IntPtr)tuple, out string reason))
+                        if (!ChartCodec.TryDecode(bytes, info.ChartNames[d], (IntPtr)tuple, out string reason))
                             return $"difficulty {d}: {reason}";
                     }
                 }
@@ -260,7 +221,6 @@ namespace InFalsusChartLoader
             return null;
         }
 
-        /// <summary>Builds pictures for the imported songs and packs.</summary>
         internal static void BuildPictures(List<ChartInfo> songs, List<PackManifest> packs)
         {
             var pngs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);

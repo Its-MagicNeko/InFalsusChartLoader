@@ -6,7 +6,7 @@ using System.Runtime.InteropServices;
 
 namespace InFalsusChartLoader
 {
-    /// <summary>Tracks the pack button's transitions across chart reloads.</summary>
+    /// <summary>Debug observer for PackSelectButtonContainer state and transitions across reloads.</summary>
     internal static unsafe class PackButtonProbe
     {
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
@@ -19,10 +19,8 @@ namespace InFalsusChartLoader
         private static CompleteFn _complete;
         private static NativeHook<StepFn> _updateHook, _cancelHook, _endHook, _addHook;
         private static StepFn _update, _cancel, _end, _add;
-        private static int _current, _target, _transition, _busy, _assets, _table;
-        private static int _lastSong;
+        private static int _assets, _table;
         private static int _component, _id, _time, _duration, _bits;
-        private static int _calculated, _material;
         private static readonly string[] VisualNames =
         {
             "currentNonHoverButton", "currentHoverButton",
@@ -30,23 +28,18 @@ namespace InFalsusChartLoader
             "currentContainer", "targetContainer",
         };
         private static readonly int[] VisualFields = new int[VisualNames.Length];
-        private static readonly HashSet<IntPtr> Containers = new HashSet<IntPtr>();
-        private static readonly HashSet<IntPtr> Tweens = new HashSet<IntPtr>();
+        private static readonly HashSet<IntPtr> Containers = new();
+        private static readonly HashSet<IntPtr> Tweens = new();
         private static IntPtr _button;
         private static string _last;
         private static long _sequence;
         private static bool _ready, _failed;
 
-        /// <summary>Installs observation hooks for the button and its animations.</summary>
         internal static void Install()
         {
             try
             {
-                _current = FieldResolver.Field("PackSelectButtonContainer", "_Ar");
-                _target = FieldResolver.Field("PackSelectButtonContainer", "_br");
-                _transition = FieldResolver.Field("PackSelectButtonContainer", "_Br");
-                _busy = FieldResolver.Field("PackSelectButtonContainer", "_cr");
-                _lastSong = FieldResolver.Field("PackSelectButtonContainer", "_Cr");
+                GameSchema.EnsureInitialized();
                 _assets = FieldResolver.Field("PackSelectButtonContainer", "packSelectSceneAssets");
                 _table = FieldResolver.Field("PackSelectSceneAssets", "packToAssets");
                 _component = FieldResolver.Field("TweenInstanceUnsafe", "Component");
@@ -54,11 +47,12 @@ namespace InFalsusChartLoader
                 _time = FieldResolver.Field("TweenInstanceUnsafe", "Time");
                 _duration = FieldResolver.Field("TweenInstanceUnsafe", "Duration");
                 _bits = FieldResolver.Field("TweenInstanceUnsafe", "bits");
-                _calculated = FieldResolver.Field("Constrained2D", "Calculated");
-                _material = FieldResolver.Field("_ti", "_OHb");
-                foreach (int field in new[] { _current, _target, _transition, _busy, _lastSong, _assets, _table,
-                                             _component, _id, _time, _duration, _bits, _calculated, _material })
-                    if (field < 0) return;
+
+                if (GameSchema.PackButtonCurrentPackOffset < 0 || GameSchema.PackButtonTargetPackOffset < 0 ||
+                    GameSchema.PackButtonTransitionPackOffset < 0 || GameSchema.PackButtonBusyOffset < 0 ||
+                    GameSchema.PackButtonLastSongOffset < 0 || GameSchema.Constrained2DCalcMaterialOffset < 0 ||
+                    _assets < 0 || _table < 0 || _component < 0 || _id < 0 || _time < 0 || _duration < 0 || _bits < 0)
+                    return;
 
                 for (int i = 0; i < VisualFields.Length; i++)
                 {
@@ -70,7 +64,8 @@ namespace InFalsusChartLoader
                 Attach("PackSelectButtonContainer", "Update",
                     (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, void>)&Update,
                     out _updateHook, out _update);
-                IntPtr complete = MethodResolver.ByRuntime("PackSelectButtonContainer", "_fTA");
+
+                IntPtr complete = GameSchema.CodeOf(GameSchema.PackButtonFinishTransition);
                 if (complete != IntPtr.Zero)
                 {
                     _completeHook = new NativeHook<CompleteFn>
@@ -81,7 +76,6 @@ namespace InFalsusChartLoader
                     _completeHook.Attach();
                     _complete = _completeHook.Trampoline;
                 }
-                else Diagnostics.Error("probe: pack button cannot observe its completion callback");
 
                 Attach("TweenInstanceUnsafe", "OnAdd",
                     (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, void>)&Add,
@@ -102,18 +96,13 @@ namespace InFalsusChartLoader
             hook = null;
             trampoline = null;
             IntPtr target = MethodResolver.ByRuntime(type, name);
-            if (target == IntPtr.Zero)
-            {
-                Diagnostics.Error($"probe: pack button cannot observe {type}.{name}");
-                return;
-            }
+            if (target == IntPtr.Zero) return;
+
             hook = new NativeHook<StepFn> { Target = target, Detour = detour };
             hook.Attach();
             trampoline = hook.Trampoline;
-            Diagnostics.Info($"probe: pack button observing {type}.{name} at 0x{target.ToInt64():X}");
         }
 
-        /// <summary>Removes the observation hooks.</summary>
         internal static void Uninstall()
         {
             _updateHook?.Detach();
@@ -189,7 +178,6 @@ namespace InFalsusChartLoader
             catch (Exception e) { Failed(e); }
         }
 
-        /// <summary>Records the button at a reload boundary.</summary>
         internal static void Snapshot(string when)
         {
             if (!_ready || _failed) return;
@@ -229,20 +217,22 @@ namespace InFalsusChartLoader
         private static string State()
         {
             string state = $"button=0x{_button.ToInt64():X} " +
-                           $"current={Memory.U16(_button + _current)} target={Memory.U16(_button + _target)} " +
-                           $"transition={Memory.U16(_button + _transition)} busy={Memory.U8(_button + _busy)} " +
-                           $"song={Memory.U16(_button + _lastSong)}";
+                           $"current={Memory.U16(_button + GameSchema.PackButtonCurrentPackOffset)} " +
+                           $"target={Memory.U16(_button + GameSchema.PackButtonTargetPackOffset)} " +
+                           $"transition={Memory.U16(_button + GameSchema.PackButtonTransitionPackOffset)} " +
+                           $"busy={Memory.U8(_button + GameSchema.PackButtonBusyOffset)} " +
+                           $"song={Memory.U16(_button + GameSchema.PackButtonLastSongOffset)}";
+            int matOff = GameSchema.Constrained2DCalcMaterialOffset;
             for (int i = 0; i < VisualFields.Length; i++)
             {
                 IntPtr visual = Memory.Ptr(_button + VisualFields[i]);
-                IntPtr material = Memory.LooksLikeObject(visual)
-                    ? Memory.Ptr(visual + _calculated + _material) : IntPtr.Zero;
+                IntPtr material = Memory.LooksLikeObject(visual) ? Memory.Ptr(visual + matOff) : IntPtr.Zero;
                 state += $" {VisualNames[i]}=0x{visual.ToInt64():X}/0x{material.ToInt64():X}";
             }
             IntPtr assets = Memory.Ptr(_button + _assets);
             IntPtr table = Memory.LooksLikeObject(assets) ? Memory.Ptr(assets + _table) : IntPtr.Zero;
             state += $" assets=0x{assets.ToInt64():X} table=0x{table.ToInt64():X}";
-            if (Memory.LooksLikeObject(table)) state += $" rows={Memory.I32(table + Offsets.Runtime.ArrayLength)}";
+            if (Memory.LooksLikeObject(table)) state += $" rows={RuntimeOffsets.ArrayLength(table)}";
             return state;
         }
 

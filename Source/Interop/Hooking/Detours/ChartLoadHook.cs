@@ -6,30 +6,29 @@ namespace InFalsusChartLoader
 {
     internal static unsafe partial class Hooks
     {
-        /// <summary>`_S._VA` — the chart loader.</summary>
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-        private delegate IntPtr VaFn(IntPtr result, IntPtr name, IntPtr methodInfo);
+        private delegate IntPtr ChartLoadFn(IntPtr result, IntPtr name, IntPtr methodInfo);
 
-        private static NativeHook<VaFn> _va;
-        private static VaFn _vaTramp;
+        private static NativeHook<ChartLoadFn> _chartLoad;
+        private static ChartLoadFn _chartLoadTramp;
 
         private static bool InstallChartLoad()
         {
-            IntPtr target = MethodResolver.ByName("_s", "_VA");
+            GameSchema.EnsureInitialized();
+            IntPtr target = GameSchema.CodeOf(GameSchema.ChartLoadMethod);
             return target != IntPtr.Zero &&
                    Attach(Hook.ChartLoader, target,
-                          (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, IntPtr>)&VaDetour,
-                          out _va, out _vaTramp);
+                          (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, IntPtr>)&ChartLoadDetour,
+                          out _chartLoad, out _chartLoadTramp);
         }
 
-        private static void DetachChartLoad() => Detach(ref _va, ref _vaTramp);
+        private static void DetachChartLoad() => Detach(ref _chartLoad, ref _chartLoadTramp);
 
-        /// <summary>Serves this mod's charts and passes everything else through.</summary>
         [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
-        private static IntPtr VaDetour(IntPtr result, IntPtr name, IntPtr methodInfo)
+        private static IntPtr ChartLoadDetour(IntPtr result, IntPtr name, IntPtr methodInfo)
         {
 #if DEBUG
-            VaCalls++;
+            ChartLoadCalls++;
 #endif
 
             if (!Faulted)
@@ -39,7 +38,7 @@ namespace InFalsusChartLoader
                     if (ChartCatalog.TryServe(name, result))
                     {
 #if DEBUG
-                        VaServed++;
+                        ChartLoadServed++;
 #endif
                         return result;
                     }
@@ -50,7 +49,7 @@ namespace InFalsusChartLoader
                 }
             }
 
-            return _vaTramp(result, name, methodInfo);
+            return _chartLoadTramp(result, name, methodInfo);
         }
     }
 }

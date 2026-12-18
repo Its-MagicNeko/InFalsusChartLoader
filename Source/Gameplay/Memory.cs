@@ -1,4 +1,5 @@
 using System;
+using Il2CppInterop.Runtime;
 
 namespace InFalsusChartLoader
 {
@@ -6,6 +7,7 @@ namespace InFalsusChartLoader
     internal static unsafe class Memory
     {
         internal static int I32(IntPtr p) => *(int*)p;
+        internal static uint U32(IntPtr p) => *(uint*)p;
         internal static long I64(IntPtr p) => *(long*)p;
         internal static ushort U16(IntPtr p) => *(ushort*)p;
         internal static float F32(IntPtr p) => *(float*)p;
@@ -36,9 +38,9 @@ namespace InFalsusChartLoader
 
             try
             {
-                int length = Il2CppInterop.Runtime.IL2CPP.il2cpp_string_length(s);
+                int length = IL2CPP.il2cpp_string_length(s);
                 if (length <= 0 || length > limit) return null;
-                return Il2CppInterop.Runtime.IL2CPP.Il2CppStringToManaged(s);
+                return IL2CPP.Il2CppStringToManaged(s);
             }
             catch (Exception e)
             {
@@ -54,7 +56,7 @@ namespace InFalsusChartLoader
 
             try
             {
-                return Il2CppInterop.Runtime.IL2CPP.il2cpp_array_get_byte_length(array);
+                return IL2CPP.il2cpp_array_get_byte_length(array);
             }
             catch (Exception e)
             {
@@ -63,22 +65,23 @@ namespace InFalsusChartLoader
             }
         }
 
-        /// <summary>A `List&lt;T&gt;`'s backing array and count.</summary>
+        /// <summary>A List&lt;T&gt;'s element buffer pointer and count.</summary>
         internal static bool TryList(IntPtr list, out IntPtr items, out int count)
         {
             items = IntPtr.Zero;
             count = 0;
 
-            if (!LooksLikeObject(list)) return false;
+            if (!RuntimeOffsets.TryListFields(list, out int itemsOffset, out int sizeOffset))
+                return false;
 
-            IntPtr array = Ptr(list + Offsets.Runtime.ListItems);
-            int size = I32(list + Offsets.Runtime.ListSize);
+            IntPtr array = Ptr(list + itemsOffset);
+            int size = I32(list + sizeOffset);
             if (size < 0 || !LooksLikeObject(array)) return false;
 
-            int length = I32(array + Offsets.Runtime.ArrayLength);
+            int length = RuntimeOffsets.ArrayLength(array);
             if (size > length) return false;
 
-            items = array + Offsets.Runtime.ArrayDataOffset;
+            items = array + RuntimeOffsets.ArrayDataOffset;
             count = size;
             return true;
         }

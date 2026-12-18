@@ -6,9 +6,8 @@ namespace InFalsusChartLoader
 {
     internal static unsafe partial class Hooks
     {
-        /// <summary>`_Dg._hiA` and `_Dg._KiA` — the scene's music pausing and resuming.</summary>
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-        private delegate void MusicPauseFn(IntPtr self, double at, IntPtr methodInfo);
+        private delegate void MusicPauseFn(IntPtr self, IntPtr methodInfo);
 
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate void MusicResumeFn(IntPtr self, float volume, double time, IntPtr methodInfo);
@@ -20,14 +19,13 @@ namespace InFalsusChartLoader
 
         private static bool InstallPause()
         {
-            IntPtr pause = MethodResolver.ByName("_Dg", "_hiA");
-            if (pause == IntPtr.Zero) return false;
-
-            IntPtr resume = MethodResolver.ByName("_Dg", "_KiA");
-            if (resume == IntPtr.Zero) return false;
+            GameSchema.EnsureInitialized();
+            IntPtr pause = GameSchema.CodeOf(GameSchema.MusicPauseMethod);
+            IntPtr resume = GameSchema.CodeOf(GameSchema.MusicResumeMethod);
+            if (pause == IntPtr.Zero || resume == IntPtr.Zero) return false;
 
             return Attach(Hook.MusicPause, pause,
-                          (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, double, IntPtr, void>)&MusicPauseDetour,
+                          (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, void>)&MusicPauseDetour,
                           out _musicPause, out _musicPauseTramp)
                  & Attach(Hook.MusicResume, resume,
                           (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, float, double, IntPtr, void>)&MusicResumeDetour,
@@ -40,20 +38,19 @@ namespace InFalsusChartLoader
             Detach(ref _musicPause, ref _musicPauseTramp);
         }
 
-        /// <summary>Holds this mod's clip when the game pauses its music.</summary>
         [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
-        private static void MusicPauseDetour(IntPtr self, double at, IntPtr methodInfo)
+        private static void MusicPauseDetour(IntPtr self, IntPtr methodInfo)
         {
 #if DEBUG
             MusicPauses++;
 #endif
-            _musicPauseTramp(self, at, methodInfo);
+            _musicPauseTramp(self, methodInfo);
 
             if (!Faulted)
             {
                 try
                 {
-                    VideoBackground.Hold(at);
+                    VideoBackground.Hold();
                 }
                 catch (Exception e)
                 {
@@ -62,7 +59,6 @@ namespace InFalsusChartLoader
             }
         }
 
-        /// <summary>Resumes this mod's clip when the game resumes its music.</summary>
         [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
         private static void MusicResumeDetour(IntPtr self, float volume, double time, IntPtr methodInfo)
         {
