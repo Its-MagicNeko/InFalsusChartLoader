@@ -18,7 +18,11 @@ namespace InFalsusChartLoader
             IntPtr clone = JacketFactory.CloneFrom(gameMaterial, out reason);
             if (clone == IntPtr.Zero) return IntPtr.Zero;
 
-            if (!JacketFactory.SetMainTexture(clone, texture, out reason)) return IntPtr.Zero;
+            if (!JacketFactory.SetMainTexture(clone, texture, out reason))
+            {
+                JacketFactory.ReleaseMaterial(clone);
+                return IntPtr.Zero;
+            }
 
             return clone;
         }

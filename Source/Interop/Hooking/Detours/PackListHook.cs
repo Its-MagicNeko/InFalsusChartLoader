@@ -35,15 +35,35 @@ namespace InFalsusChartLoader
         [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
         private static void PackListDetour(IntPtr self, IntPtr methodInfo)
         {
-            if (!Faulted && !PackSetup.SyncSceneVisuals(self))
+            if (!Faulted)
             {
-                Diagnostics.Error("the scene's own visual rows could not be filled; the category layer was not built");
-                return;
+                try
+                {
+                    if (!PackSetup.SyncSceneVisuals(self))
+                    {
+                        Diagnostics.Error("the scene's own visual rows could not be filled; the category layer was not built");
+                        return;
+                    }
+                }
+                catch (Exception e)
+                {
+                    Fault(Hook.PackList, e);
+                }
             }
 
             _packListTramp(self, methodInfo);
 
-            if (!Faulted) PackScreenRebuild.SnapScrolls(self);
+            if (!Faulted)
+            {
+                try
+                {
+                    PackScreenRebuild.SnapScrolls(self);
+                }
+                catch (Exception e)
+                {
+                    Fault(Hook.PackList, e);
+                }
+            }
         }
     }
 }

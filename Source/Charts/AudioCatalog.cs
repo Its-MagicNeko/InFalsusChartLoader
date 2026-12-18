@@ -135,6 +135,7 @@ namespace InFalsusChartLoader
         internal static bool Adopt(string baseName, byte[] audio, out string reason)
         {
             reason = null;
+            EnsureResultCodes();
 
             lock (Sync)
             {
@@ -335,7 +336,7 @@ namespace InFalsusChartLoader
                 bytes = entry.Bytes;
             }
 
-            if (!EnsureResultCodes()) return false;
+            if (_fmodOk < 0 || _fmodCancelled < 0) return false;
 
             IntPtr info = Memory.Ptr(record + GameSchema.AsyncRecInfoOffset);
             if (info == IntPtr.Zero) return false;
@@ -374,14 +375,11 @@ namespace InFalsusChartLoader
             return true;
         }
 
-        private static bool EnsureResultCodes()
+        private static void EnsureResultCodes()
         {
-            if (_fmodOk == int.MinValue)
-            {
-                _fmodOk = FieldResolver.EnumValue("FMOD.RESULT", "OK");
-                _fmodCancelled = FieldResolver.EnumValue("FMOD.RESULT", "ERR_FILE_DISKEJECTED");
-            }
-            return _fmodOk >= 0 && _fmodCancelled >= 0;
+            if (_fmodOk != int.MinValue) return;
+            _fmodOk = FieldResolver.EnumValue("FMOD.RESULT", "OK");
+            _fmodCancelled = FieldResolver.EnumValue("FMOD.RESULT", "ERR_FILE_DISKEJECTED");
         }
 
         private static bool RemoveFromSet(IntPtr set, IntPtr item)

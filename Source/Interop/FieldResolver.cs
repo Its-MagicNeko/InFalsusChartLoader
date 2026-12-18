@@ -12,7 +12,6 @@ namespace InFalsusChartLoader
 
         private static readonly Dictionary<string, int> Measured = new(StringComparer.Ordinal);
         private static readonly Dictionary<(string, string), int> FieldCache = new();
-        private static readonly Dictionary<string, int> ValueSizeCache = new(StringComparer.Ordinal);
 
         /// <summary>Resolution count summary for startup diagnostics.</summary>
         internal static string Stats() =>
@@ -117,19 +116,6 @@ namespace InFalsusChartLoader
             if (klass == IntPtr.Zero) return -1;
             IntPtr field = IL2CPP.il2cpp_class_get_field_from_name(klass, fieldName);
             return RuntimeOffsets.FieldOffset(klass, field);
-        }
-
-        /// <summary>The unboxed size of a value type, or -1 when unavailable.</summary>
-        internal static int ValueSize(string typeName)
-        {
-            if (ValueSizeCache.TryGetValue(typeName, out int cached)) return cached;
-
-            IntPtr klass = ClassPointer(typeName);
-            int size = RuntimeOffsets.ValueSize(klass);
-            if (size <= 0) return -1;
-
-            ValueSizeCache[typeName] = size;
-            return size;
         }
 
         private static bool TryField(string typeName, string fieldName, out int offset)

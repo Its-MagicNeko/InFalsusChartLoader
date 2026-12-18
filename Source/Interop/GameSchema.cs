@@ -1372,9 +1372,9 @@ namespace InFalsusChartLoader
             foreach (IntPtr f in FieldsOf(enumClass))
             {
                 if (!IsStaticLiteralField(f)) continue;
-                int v = 0;
+                long v = 0;
                 IL2CPP.il2cpp_field_static_get_value(f, &v);
-                values.Add(v);
+                values.Add((int)v);
             }
             return values;
         }

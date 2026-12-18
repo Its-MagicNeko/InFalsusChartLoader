@@ -14,6 +14,7 @@ namespace InFalsusChartLoader
         private static readonly string[] ShaderNames = { "Unlit/Texture", "Sprites/Default", "UI/Default" };
         private static readonly string[] TextureCtorWanted = { "Int32", "Int32", "TextureFormat", "Boolean", "Boolean" };
         private static readonly string[] LoadRawWanted = { "IntPtr", "Int32" };
+        private static readonly string[] MaterialShaderWanted = { "Shader" };
         private static readonly string[] MaterialCopyWanted = { "Material" };
         private static readonly string[] RenderTextureCtorWanted = { "Int32", "Int32", "Int32", "RenderTextureFormat" };
 
@@ -38,6 +39,7 @@ namespace InFalsusChartLoader
         private static IntPtr _rtCtor;
         private static IntPtr _graphicsBlit;
         private static IntPtr _cachedShader;
+        private static IntPtr _cachedShaderHandle;
 
         private static int _rgba32Format = int.MinValue;
         private static int _rtDefaultFormat = int.MinValue;
@@ -80,7 +82,7 @@ namespace InFalsusChartLoader
             {
                 _matSetMainTexture = Entry(_materialClass, "set_mainTexture", 1);
                 _matGetMainTexture = Entry(_materialClass, "get_mainTexture", 0);
-                _matCtorShader = Entry(_materialClass, ".ctor", 1);
+                _matCtorShader = MethodBySignature(_materialClass, ".ctor", MaterialShaderWanted);
                 _matCtorCopy = MethodBySignature(_materialClass, ".ctor", MaterialCopyWanted);
             }
 
@@ -273,7 +275,11 @@ namespace InFalsusChartLoader
             if (texture == IntPtr.Zero) return IntPtr.Zero;
 
             IntPtr material = BuildMaterial(texture, out reason);
-            if (material == IntPtr.Zero) return IntPtr.Zero;
+            if (material == IntPtr.Zero)
+            {
+                ReleaseTexture(texture);
+                return IntPtr.Zero;
+            }
 
             Diagnostics.Info($"{what} '{Path.GetFileName(pngPath)}' ready ({image.Width}x{image.Height})");
             return material;
@@ -434,11 +440,20 @@ namespace InFalsusChartLoader
             ctorArgs[0] = shader;
             if (!Invoke(_matCtorShader, material, ctorArgs, 1, out reason)) return IntPtr.Zero;
 
-            if (IsKnownToHaveNoNativeObject(material) || _matSetMainTexture == IntPtr.Zero) return IntPtr.Zero;
+            if (IsKnownToHaveNoNativeObject(material)) return IntPtr.Zero;
+            if (_matSetMainTexture == IntPtr.Zero)
+            {
+                ReleaseMaterial(material);
+                return IntPtr.Zero;
+            }
 
             IntPtr* textureArgs = stackalloc IntPtr[1];
             textureArgs[0] = texture;
-            if (!Invoke(_matSetMainTexture, material, textureArgs, 1, out reason)) return IntPtr.Zero;
+            if (!Invoke(_matSetMainTexture, material, textureArgs, 1, out reason))
+            {
+                ReleaseMaterial(material);
+                return IntPtr.Zero;
+            }
 
             return material;
         }
@@ -446,6 +461,12 @@ namespace InFalsusChartLoader
         private static IntPtr ResolveShader()
         {
             if (IsAlive(_cachedShader)) return _cachedShader;
+            if (_cachedShaderHandle != IntPtr.Zero)
+            {
+                IL2CPP.il2cpp_gchandle_free(_cachedShaderHandle);
+                _cachedShaderHandle = IntPtr.Zero;
+                _cachedShader = IntPtr.Zero;
+            }
 
             IntPtr find = Entry(_shaderClass, "Find", 1);
             if (find == IntPtr.Zero) return IntPtr.Zero;
@@ -459,7 +480,11 @@ namespace InFalsusChartLoader
                 IntPtr raised = IntPtr.Zero;
                 IntPtr found = IL2CPP.il2cpp_runtime_invoke(find, IntPtr.Zero, (void**)findArgs, ref raised);
                 if (raised == IntPtr.Zero && found != IntPtr.Zero && Memory.LooksLikeObject(found))
-                    return _cachedShader = found;
+                {
+                    _cachedShader = found;
+                    _cachedShaderHandle = IL2CPP.il2cpp_gchandle_new(found, false);
+                    return found;
+                }
             }
 
             return IntPtr.Zero;
@@ -734,19 +759,6 @@ namespace InFalsusChartLoader
             }
             return true;
         }
-
-#if DEBUG
-        internal static string Words(IntPtr address, int count)
-        {
-            var text = new System.Text.StringBuilder();
-            for (int i = 0; i < count; i++)
-            {
-                if (i > 0) text.Append(' ');
-                text.Append(Memory.Ptr(address + i * IntPtr.Size).ToInt64().ToString("X"));
-            }
-            return text.ToString();
-        }
-#endif
 
         private static bool IsKnownToHaveNoNativeObject(IntPtr instance)
         {

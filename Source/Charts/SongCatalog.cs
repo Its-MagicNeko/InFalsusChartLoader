@@ -378,7 +378,7 @@ namespace InFalsusChartLoader
             if (!Memory.LooksLikeObject(oldPacks)) { Diagnostics.Warn("PackData has no pack array"); return null; }
 
             int oldCount = RuntimeOffsets.ArrayLength(oldPacks);
-            int next = NextPackId(oldPacks, oldCount);
+            int officialNext = NextOfficialPackId(oldPacks, oldCount);
 
             var wanted = new HashSet<(bool GamePictures, string Id)>();
             foreach (PackManifest pack in packs) wanted.Add((pack.UseGamePictures, pack.Id));
@@ -400,7 +400,16 @@ namespace InFalsusChartLoader
                 songs.Add(chart);
             }
 
+            var usedIds = new HashSet<ushort>();
+            foreach (PackManifest pack in packs)
+            {
+                var key = (pack.UseGamePictures, pack.Id);
+                if (byManifest[pack].Count > 0 && PackIds.TryGetValue(key, out ushort existingId))
+                    usedIds.Add(existingId);
+            }
+
             LivePacks.Clear();
+            int candidate = officialNext;
             foreach (PackManifest pack in packs)
             {
                 var key = (pack.UseGamePictures, pack.Id);
@@ -414,10 +423,12 @@ namespace InFalsusChartLoader
 
                 if (!PackIds.TryGetValue(key, out ushort packId))
                 {
-                    packId = (ushort)next++;
+                    while (usedIds.Contains((ushort)candidate)) candidate++;
+                    packId = (ushort)candidate++;
                     PackIds[key] = packId;
+                    usedIds.Add(packId);
                 }
-                else if (packId >= next)
+                else if (packId < officialNext)
                 {
                     Diagnostics.Error("PackData.PackInfo and SongCatalog.PackIds are out of step; " +
                                       "the custom packs were not written");
@@ -438,13 +449,15 @@ namespace InFalsusChartLoader
             return groups;
         }
 
-        private static int NextPackId(IntPtr packs, int count)
+        private static int NextOfficialPackId(IntPtr packs, int count)
         {
             int next = 0;
             int dataOffset = RuntimeOffsets.ArrayDataOffset;
             for (int i = 0; i < count; i++)
             {
-                int id = Memory.U16(packs + dataOffset + i * PackInfoSize + PackInfoId);
+                IntPtr row = packs + dataOffset + i * PackInfoSize;
+                if (IsCustomRow(row)) continue;
+                int id = Memory.U16(row + PackInfoId);
                 if (id >= next) next = id + 1;
             }
             return next;
@@ -511,24 +524,6 @@ namespace InFalsusChartLoader
             PackSetup.RefreshLookup(packData);
             return true;
         }
-
-#if DEBUG
-        internal static int AllSongCount()
-        {
-            if (!TryGetAssets(out IntPtr songData, out _)) return -1;
-            IntPtr songs = Memory.Ptr(songData + SongDataAllSongs);
-            return Memory.LooksLikeObject(songs) ? RuntimeOffsets.ArrayLength(songs) : -1;
-        }
-
-        internal static int SongListLength()
-        {
-            if (!TryGetAssets(out IntPtr songData, out _)) return -1;
-            int field = GameSchema.SongDataFilteredSongsOffset;
-            if (field < 0) return -1;
-            IntPtr list = Memory.Ptr(songData + field);
-            return Memory.LooksLikeObject(list) ? RuntimeOffsets.ArrayLength(list) : -1;
-        }
-#endif
 
         /// <summary>Song count of a pack in the live table, or false when absent.</summary>
         internal static bool LivePackSongCount(ushort packId, out int count)
@@ -741,7 +736,7 @@ namespace InFalsusChartLoader
         }
 
         /// <summary>Allocates a larger array of the same element type and copies existing entries.</summary>
-        internal static IntPtr GrowArray(IntPtr like, int count)
+        internal static IntPtr GrowArray(IntPtr like, int count, bool root = true)
         {
             int oldCount = RuntimeOffsets.ArrayLength(like);
             IntPtr grown = NewArray(like, count);
@@ -755,7 +750,7 @@ namespace InFalsusChartLoader
             if (bytes > 0)
                 Buffer.MemoryCopy((void*)(like + dataOffset), (void*)(grown + dataOffset), bytes, bytes);
 
-            return Root(grown);
+            return root ? Root(grown) : grown;
         }
 
         /// <summary>Allocates an empty array of the same element type.</summary>

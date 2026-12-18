@@ -37,7 +37,8 @@ namespace InFalsusChartLoader
             return Memory.LooksLikeObject(packAssets);
         }
 
-        internal static bool ExtendVisuals(IntPtr packAssets, int packIndex, bool useGamePictures = false)
+        internal static bool ExtendVisuals(IntPtr packAssets, int packIndex, bool useGamePictures = false,
+                                           bool root = true)
         {
             IntPtr table = Memory.Ptr(packAssets + PackAssetsTable);
             if (!Memory.LooksLikeObject(table))
@@ -61,7 +62,7 @@ namespace InFalsusChartLoader
             bool grew = false;
             if (packIndex >= count)
             {
-                target = SongCatalog.GrowArray(table, packIndex + 1);
+                target = SongCatalog.GrowArray(table, packIndex + 1, root);
                 if (target == IntPtr.Zero)
                 {
                     Diagnostics.Warn("the pack visual table could not be grown");
@@ -141,7 +142,7 @@ namespace InFalsusChartLoader
             {
                 if (pack.PackId < 0) continue;
 
-                live.Add(pack.PackId);
+                if (!pack.UseGamePictures) live.Add(pack.PackId);
                 if (!ExtendVisuals(packAssets, pack.PackId, pack.UseGamePictures)) return false;
                 if (!SetPackName(pack.PackId, pack.Names))
                 {
@@ -252,16 +253,21 @@ namespace InFalsusChartLoader
             if (stride <= 0) return false;
 
             int dataOffset = RuntimeOffsets.ArrayDataOffset;
-            foreach (int id in SongCatalog.LiveCustomPackIds())
+            var ids = new List<int>(SongCatalog.LiveCustomPackIds());
+            if (ids.Count == 0) return true;
+
+            int maxId = ids[ids.Count - 1];
+            if (maxId < 0 || maxId >= dataCount) return false;
+            if (!ExtendVisuals(sceneAssets, maxId, root: false)) return false;
+
+            IntPtr sceneTable = Memory.Ptr(sceneAssets + PackAssetsTable);
+            int sceneCount = RuntimeOffsets.ArrayLength(sceneTable);
+            int sceneStride = sceneCount > 0 ? (int)(IL2CPP.il2cpp_array_get_byte_length(sceneTable) / (ulong)sceneCount) : 0;
+            if (sceneStride != stride || maxId >= sceneCount) return false;
+
+            foreach (int id in ids)
             {
                 if (id < 0 || id >= dataCount) return false;
-                if (!ExtendVisuals(sceneAssets, id)) return false;
-
-                IntPtr sceneTable = Memory.Ptr(sceneAssets + PackAssetsTable);
-                int sceneCount = RuntimeOffsets.ArrayLength(sceneTable);
-                int sceneStride = sceneCount > 0 ? (int)(IL2CPP.il2cpp_array_get_byte_length(sceneTable) / (ulong)sceneCount) : 0;
-                if (sceneStride != stride || id >= sceneCount) return false;
-
                 Buffer.MemoryCopy(
                     (void*)(dataTable + dataOffset + id * stride),
                     (void*)(sceneTable + dataOffset + id * stride),

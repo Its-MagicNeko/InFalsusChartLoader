@@ -40,17 +40,22 @@ namespace InFalsusChartLoader
 
                 IntPtr raised = IntPtr.Zero;
                 IntPtr boxed = IL2CPP.il2cpp_runtime_invoke(count, scores, null, ref raised);
+                if (raised != IntPtr.Zero) { MigrateFailed(Raised.Text(raised)); return; }
                 int stored = Memory.LooksLikeObject(boxed) ? Memory.I32(boxed + RuntimeOffsets.BoxedData) : 0;
                 if (stored <= 0) return;
 
+                raised = IntPtr.Zero;
                 IntPtr collection = IL2CPP.il2cpp_runtime_invoke(keys, scores, null, ref raised);
+                if (raised != IntPtr.Zero) { MigrateFailed(Raised.Text(raised)); return; }
                 IntPtr copy = Memory.LooksLikeObject(collection)
                     ? MethodResolver.MethodOn(IL2CPP.il2cpp_object_get_class(collection), "CopyTo", 2)
                     : IntPtr.Zero;
                 IntPtr keyElement = ElementClass(copy);
                 if (keyElement == IntPtr.Zero) { MigrateFailed("no key type"); return; }
 
+                raised = IntPtr.Zero;
                 IntPtr records = IL2CPP.il2cpp_runtime_invoke(values, scores, null, ref raised);
+                if (raised != IntPtr.Zero) { MigrateFailed(Raised.Text(raised)); return; }
                 IntPtr valueCopy = Memory.LooksLikeObject(records)
                     ? MethodResolver.MethodOn(IL2CPP.il2cpp_object_get_class(records), "CopyTo", 2)
                     : IntPtr.Zero;
@@ -71,7 +76,9 @@ namespace InFalsusChartLoader
                 int zero = 0;
                 copyArgs[0] = array;
                 copyArgs[1] = (IntPtr)(&zero);
+                raised = IntPtr.Zero;
                 IL2CPP.il2cpp_runtime_invoke(copy, collection, (void**)copyArgs, ref raised);
+                if (raised != IntPtr.Zero) { MigrateFailed(Raised.Text(raised)); return; }
 
                 IntPtr arrayHandle = IL2CPP.il2cpp_gchandle_new(array, false);
                 IntPtr recordHandle = IL2CPP.il2cpp_gchandle_new(record, false);
@@ -94,7 +101,11 @@ namespace InFalsusChartLoader
 
                         takeArgs[0] = key;
                         takeArgs[1] = recordAt;
-                        IL2CPP.il2cpp_runtime_invoke(take, scores, (void**)takeArgs, ref raised);
+                        raised = IntPtr.Zero;
+                        IntPtr removed = IL2CPP.il2cpp_runtime_invoke(take, scores, (void**)takeArgs, ref raised);
+                        if (raised != IntPtr.Zero) { MigrateFailed(Raised.Text(raised)); return; }
+                        if (!Memory.LooksLikeObject(removed) || Memory.U8(removed + RuntimeOffsets.BoxedData) == 0)
+                            continue;
 
                         Memory.WriteU16(recordAt + songIdAt, slot);
                         Buffer.MemoryCopy((void*)key, next, stride, stride);
@@ -102,7 +113,9 @@ namespace InFalsusChartLoader
 
                         writeArgs[0] = (IntPtr)next;
                         writeArgs[1] = recordAt;
+                        raised = IntPtr.Zero;
                         IL2CPP.il2cpp_runtime_invoke(write, scores, (void**)writeArgs, ref raised);
+                        if (raised != IntPtr.Zero) { MigrateFailed(Raised.Text(raised)); return; }
 
                         Refiled++;
                     }

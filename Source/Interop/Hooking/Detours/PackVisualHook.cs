@@ -88,8 +88,17 @@ namespace InFalsusChartLoader
 
             _packDifficultyTramp(self, difficulty, methodInfo);
 
-            if (rebuild)
-                RebuildCards(self);
+            if (rebuild && !Faulted)
+            {
+                try
+                {
+                    RebuildCards(self);
+                }
+                catch (Exception e)
+                {
+                    Fault(Hook.PackVisual, e);
+                }
+            }
         }
 
         private static bool CardsForAnotherDifficulty(IntPtr packVisual, byte difficulty)
@@ -150,7 +159,18 @@ namespace InFalsusChartLoader
         [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
         private static byte PackOwnedDetour(IntPtr self, ushort packId, IntPtr methodInfo)
         {
-            if (SongCatalog.IsCustomPack(packId)) return 1;
+            if (!Faulted)
+            {
+                try
+                {
+                    if (SongCatalog.IsCustomPack(packId)) return 1;
+                }
+                catch (Exception e)
+                {
+                    Fault(Hook.PackOwned, e);
+                }
+            }
+
             return _packOwnedTramp(self, packId, methodInfo);
         }
     }

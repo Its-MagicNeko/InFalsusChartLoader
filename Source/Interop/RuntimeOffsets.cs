@@ -77,9 +77,9 @@ namespace InFalsusChartLoader
             if (enumClass == IntPtr.Zero || !IL2CPP.il2cpp_class_is_enum(enumClass)) return -1;
             IntPtr field = IL2CPP.il2cpp_class_get_field_from_name(enumClass, memberName);
             if (field == IntPtr.Zero) return -1;
-            int value = 0;
+            long value = 0;
             IL2CPP.il2cpp_field_static_get_value(field, &value);
-            return value;
+            return (int)value;
         }
 
         internal static bool TryListFields(IntPtr list, out int itemsOffset, out int sizeOffset)

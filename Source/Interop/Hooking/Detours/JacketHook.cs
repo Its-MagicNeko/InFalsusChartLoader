@@ -104,11 +104,10 @@ namespace InFalsusChartLoader
             else
                 ok = false;
 
-            InstallTextureAndAtlas();
-            return ok;
+            return ok & InstallTextureAndAtlas();
         }
 
-        private static void InstallTextureAndAtlas()
+        private static bool InstallTextureAndAtlas()
         {
             IntPtr texByChart = GameSchema.CodeOf(GameSchema.SongDataTexByChart);
             IntPtr texBySong = GameSchema.CodeOf(GameSchema.SongDataTexBySong);
@@ -116,25 +115,29 @@ namespace InFalsusChartLoader
             IntPtr tryResolve = GameSchema.CodeOf(GameSchema.AtlasTryResolve);
             IntPtr getTex = GameSchema.CodeOf(GameSchema.AtlasGetTexture);
 
+            if (texByChart == IntPtr.Zero && texBySong == IntPtr.Zero &&
+                beginLoad == IntPtr.Zero && tryResolve == IntPtr.Zero && getTex == IntPtr.Zero)
+                return true;
+
             if (texByChart == IntPtr.Zero || texBySong == IntPtr.Zero ||
                 beginLoad == IntPtr.Zero || tryResolve == IntPtr.Zero || getTex == IntPtr.Zero)
-                return;
+                return false;
 
-            Attach(Hook.TexByChart, texByChart,
-                   (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, byte, IntPtr, IntPtr>)&TexByChartDetour,
-                   out _texByChart, out _texByChartTramp);
-            Attach(Hook.TexBySong, texBySong,
-                   (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, byte, IntPtr, IntPtr>)&TexBySongDetour,
-                   out _texBySong, out _texBySongTramp);
-            Attach(Hook.AtlasBeginLoad, beginLoad,
-                   (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, void>)&AtlasBeginLoadDetour,
-                   out _atlasBeginLoad, out _atlasBeginLoadTramp);
-            Attach(Hook.AtlasTryResolve, tryResolve,
-                   (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, byte, uint*, float*, IntPtr, byte>)&AtlasTryResolveDetour,
-                   out _atlasTryResolve, out _atlasTryResolveTramp);
-            Attach(Hook.AtlasGetTexture, getTex,
-                   (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, uint, IntPtr, IntPtr>)&AtlasGetTextureDetour,
-                   out _atlasGetTexture, out _atlasGetTextureTramp);
+            return Attach(Hook.TexByChart, texByChart,
+                          (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, byte, IntPtr, IntPtr>)&TexByChartDetour,
+                          out _texByChart, out _texByChartTramp)
+                 & Attach(Hook.TexBySong, texBySong,
+                          (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, byte, IntPtr, IntPtr>)&TexBySongDetour,
+                          out _texBySong, out _texBySongTramp)
+                 & Attach(Hook.AtlasBeginLoad, beginLoad,
+                          (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, void>)&AtlasBeginLoadDetour,
+                          out _atlasBeginLoad, out _atlasBeginLoadTramp)
+                 & Attach(Hook.AtlasTryResolve, tryResolve,
+                          (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, byte, uint*, float*, IntPtr, byte>)&AtlasTryResolveDetour,
+                          out _atlasTryResolve, out _atlasTryResolveTramp)
+                 & Attach(Hook.AtlasGetTexture, getTex,
+                          (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, uint, IntPtr, IntPtr>)&AtlasGetTextureDetour,
+                          out _atlasGetTexture, out _atlasGetTextureTramp);
         }
 
         private static void DetachJacket()
@@ -369,7 +372,7 @@ namespace InFalsusChartLoader
             if (clone != IntPtr.Zero)
             {
                 ReleaseBackgroundClone();
-                _lastBgClone = clone;
+                if (!VideoBackground.Owns(clone)) _lastBgClone = clone;
                 Diagnostics.Info("the background material is a clone of the game's own");
                 return clone;
             }
@@ -431,8 +434,18 @@ namespace InFalsusChartLoader
         [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
         private static void AtlasBeginLoadDetour(IntPtr atlas, IntPtr assetRef, IntPtr methodInfo)
         {
-            if (!Faulted && JacketCatalog.IsTextureSentinel(assetRef))
-                return;
+            if (!Faulted)
+            {
+                try
+                {
+                    if (JacketCatalog.IsTextureSentinel(assetRef))
+                        return;
+                }
+                catch (Exception e)
+                {
+                    Fault(Hook.AtlasBeginLoad, e);
+                }
+            }
 
             _atlasBeginLoadTramp(atlas, assetRef, methodInfo);
         }
@@ -441,17 +454,27 @@ namespace InFalsusChartLoader
         private static byte AtlasTryResolveDetour(IntPtr atlas, IntPtr assetRef, byte block,
                                                   uint* handle, float* uv, IntPtr methodInfo)
         {
-            if (!Faulted && JacketCatalog.TryResolveAtlasHandle(assetRef, out uint customHandle))
+            if (!Faulted)
             {
-                if (handle != null) *handle = customHandle;
-                if (uv != null)
+                try
                 {
-                    uv[0] = 0f;
-                    uv[1] = 0f;
-                    uv[2] = 1f;
-                    uv[3] = 1f;
+                    if (JacketCatalog.TryResolveAtlasHandle(assetRef, out uint customHandle))
+                    {
+                        if (handle != null) *handle = customHandle;
+                        if (uv != null)
+                        {
+                            uv[0] = 0f;
+                            uv[1] = 0f;
+                            uv[2] = 1f;
+                            uv[3] = 1f;
+                        }
+                        return 1;
+                    }
                 }
-                return 1;
+                catch (Exception e)
+                {
+                    Fault(Hook.AtlasTryResolve, e);
+                }
             }
 
             return _atlasTryResolveTramp(atlas, assetRef, block, handle, uv, methodInfo);
@@ -460,8 +483,18 @@ namespace InFalsusChartLoader
         [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
         private static IntPtr AtlasGetTextureDetour(IntPtr atlas, uint handle, IntPtr methodInfo)
         {
-            if (!Faulted && JacketCatalog.TryResolveAtlasTexture(handle, out IntPtr texture))
-                return texture;
+            if (!Faulted)
+            {
+                try
+                {
+                    if (JacketCatalog.TryResolveAtlasTexture(handle, out IntPtr texture))
+                        return texture;
+                }
+                catch (Exception e)
+                {
+                    Fault(Hook.AtlasGetTexture, e);
+                }
+            }
 
             return _atlasGetTextureTramp(atlas, handle, methodInfo);
         }

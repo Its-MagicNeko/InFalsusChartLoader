@@ -5,8 +5,11 @@ namespace InFalsusChartLoader
     /// <summary>Installs and tracks native detours and disables mod logic on fault.</summary>
     internal static unsafe partial class Hooks
     {
-        internal static bool Faulted { get; private set; }
-        internal static int Faults { get; private set; }
+        private static volatile bool _faulted;
+        private static int _faults;
+
+        internal static bool Faulted => _faulted;
+        internal static int Faults => _faults;
         internal static bool Playing;
         internal static int Installed { get; private set; }
         internal static int Attempted { get; private set; }
@@ -177,9 +180,8 @@ namespace InFalsusChartLoader
 
         private static void Fault(Hook hook, Exception e)
         {
-            Faulted = true;
-            Faults++;
-            if (Faults > 1) return;
+            _faulted = true;
+            if (System.Threading.Interlocked.Increment(ref _faults) > 1) return;
             Diagnostics.Error($"{Which(hook)}detour faulted, custom charts disabled: {Diagnostics.Describe(e)}");
         }
 
