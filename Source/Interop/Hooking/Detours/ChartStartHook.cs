@@ -16,26 +16,13 @@ namespace InFalsusChartLoader
         private static bool InstallChartStart()
         {
             IntPtr target = MethodResolver.ByName("GameScene", "_rk");
-            if (target == IntPtr.Zero) return false;
-
-            byte[] prologue = Prologue(target);
-            _rk = new NativeHook<RkFn>
-            {
-                Target = target,
-                Detour = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr>)&RkDetour,
-            };
-            _rk.Attach();
-            _rkTramp = _rk.Trampoline;
-            Diagnostics.Info("GameScene._rk hooked");
-            return Landed(Hook.ChartStart, target, prologue);
+            return target != IntPtr.Zero &&
+                   Attach(Hook.ChartStart, target,
+                          (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr>)&RkDetour,
+                          out _rk, out _rkTramp);
         }
 
-        private static void DetachChartStart()
-        {
-            _rk?.Detach();
-            _rk = null;
-            _rkTramp = null;
-        }
+        private static void DetachChartStart() => Detach(ref _rk, ref _rkTramp);
 
         /// <summary>`GameScene.OnDestroy` — the run is over.</summary>
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
@@ -47,26 +34,13 @@ namespace InFalsusChartLoader
         private static bool InstallGameEnd()
         {
             IntPtr target = MethodResolver.ByRuntime("GameScene", "OnDestroy");
-            if (target == IntPtr.Zero) return false;
-
-            byte[] prologue = Prologue(target);
-            _end = new NativeHook<EndFn>
-            {
-                Target = target,
-                Detour = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, void>)&EndDetour,
-            };
-            _end.Attach();
-            _endTramp = _end.Trampoline;
-            Diagnostics.Info("GameScene.OnDestroy hooked");
-            return Landed(Hook.GameEnd, target, prologue);
+            return target != IntPtr.Zero &&
+                   Attach(Hook.GameEnd, target,
+                          (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, void>)&EndDetour,
+                          out _end, out _endTramp);
         }
 
-        private static void DetachGameEnd()
-        {
-            _end?.Detach();
-            _end = null;
-            _endTramp = null;
-        }
+        private static void DetachGameEnd() => Detach(ref _end, ref _endTramp);
 
         [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
         private static void EndDetour(IntPtr self, IntPtr methodInfo)

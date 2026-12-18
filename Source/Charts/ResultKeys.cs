@@ -77,36 +77,43 @@ namespace InFalsusChartLoader
                 copyArgs[1] = (IntPtr)(&zero);
                 Il2CppInterop.Runtime.IL2CPP.il2cpp_runtime_invoke(copy, collection, (void**)copyArgs, ref raised);
 
-                Il2CppInterop.Runtime.IL2CPP.il2cpp_gchandle_new(array, false);
-                Il2CppInterop.Runtime.IL2CPP.il2cpp_gchandle_new(record, false);
-
-                IntPtr keysAt = array + Offsets.Runtime.ArrayDataOffset;
-                IntPtr recordAt = record + Offsets.Runtime.ArrayDataOffset;
-                byte* next = stackalloc byte[stride];
-                IntPtr* takeArgs = stackalloc IntPtr[2];
-                IntPtr* writeArgs = stackalloc IntPtr[2];
-
-                for (int i = 0; i < stored; i++)
+                IntPtr arrayHandle = Il2CppInterop.Runtime.IL2CPP.il2cpp_gchandle_new(array, false);
+                IntPtr recordHandle = Il2CppInterop.Runtime.IL2CPP.il2cpp_gchandle_new(record, false);
+                try
                 {
-                    IntPtr key = keysAt + i * stride;
-                    IntPtr namePointer = Memory.Ptr(key + nameAt);
-                    string name = namePointer == IntPtr.Zero ? null : Memory.Text(namePointer);
-                    if (name == null || !slots.TryGetValue(name, out ushort slot)) continue;
-                    if (Memory.U16(key + idAt) == slot) continue;
+                    IntPtr keysAt = array + Offsets.Runtime.ArrayDataOffset;
+                    IntPtr recordAt = record + Offsets.Runtime.ArrayDataOffset;
+                    byte* next = stackalloc byte[stride];
+                    IntPtr* takeArgs = stackalloc IntPtr[2];
+                    IntPtr* writeArgs = stackalloc IntPtr[2];
 
-                    takeArgs[0] = key;
-                    takeArgs[1] = recordAt;
-                    Il2CppInterop.Runtime.IL2CPP.il2cpp_runtime_invoke(take, scores, (void**)takeArgs, ref raised);
+                    for (int i = 0; i < stored; i++)
+                    {
+                        IntPtr key = keysAt + i * stride;
+                        IntPtr namePointer = Memory.Ptr(key + nameAt);
+                        string name = namePointer == IntPtr.Zero ? null : Memory.Text(namePointer);
+                        if (name == null || !slots.TryGetValue(name, out ushort slot)) continue;
+                        if (Memory.U16(key + idAt) == slot) continue;
 
-                    Memory.WriteU16(recordAt + songIdAt, slot);
-                    Buffer.MemoryCopy((void*)key, next, stride, stride);
-                    Memory.WriteU16((IntPtr)next + idAt, slot);
+                        takeArgs[0] = key;
+                        takeArgs[1] = recordAt;
+                        Il2CppInterop.Runtime.IL2CPP.il2cpp_runtime_invoke(take, scores, (void**)takeArgs, ref raised);
 
-                    writeArgs[0] = (IntPtr)next;
-                    writeArgs[1] = recordAt;
-                    Il2CppInterop.Runtime.IL2CPP.il2cpp_runtime_invoke(write, scores, (void**)writeArgs, ref raised);
+                        Memory.WriteU16(recordAt + songIdAt, slot);
+                        Buffer.MemoryCopy((void*)key, next, stride, stride);
+                        Memory.WriteU16((IntPtr)next + idAt, slot);
 
-                    Refiled++;
+                        writeArgs[0] = (IntPtr)next;
+                        writeArgs[1] = recordAt;
+                        Il2CppInterop.Runtime.IL2CPP.il2cpp_runtime_invoke(write, scores, (void**)writeArgs, ref raised);
+
+                        Refiled++;
+                    }
+                }
+                finally
+                {
+                    if (arrayHandle != IntPtr.Zero) Il2CppInterop.Runtime.IL2CPP.il2cpp_gchandle_free(arrayHandle);
+                    if (recordHandle != IntPtr.Zero) Il2CppInterop.Runtime.IL2CPP.il2cpp_gchandle_free(recordHandle);
                 }
             }
             catch (Exception e)

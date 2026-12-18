@@ -106,6 +106,21 @@ namespace InFalsusChartLoader
             }
         }
 
+        /// <summary>Reserves room in the manager's tables.</summary>
+        internal static bool EnsureCapacity(int additional)
+        {
+            if (!Resolved) return false;
+
+            int needed = additional - Free.Count;
+            if (needed <= 0) return true;
+
+            int size = _next + needed;
+            return Grow(FieldFiles, size, standIn: 0, own: false) &&
+                   Grow(FieldFlags, size, standIn: None, own: false) &&
+                   Grow(FieldChunks, size, standIn: 8, own: true) &&
+                   Grow(FieldLengths, size, standIn: None, own: false);
+        }
+
         /// <summary>Makes room for one more file and records its length.</summary>
         internal static int Add(int length)
         {

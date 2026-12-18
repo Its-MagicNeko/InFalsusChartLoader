@@ -123,8 +123,17 @@ namespace InFalsusChartLoader
             {
                 string name = Path.GetFileName(folder);
 
-                if (ChartInfoReader.TryReadPack(folder, out PackManifest pack, out bool isPack, out string reason))
+                bool ok = ChartInfoReader.Read(folder, out PackManifest pack, out ChartInfo info,
+                                               out bool isPack, out string reason);
+                if (isPack)
                 {
+                    if (!ok)
+                    {
+                        Diagnostics.Warn($"pack folder '{name}' skipped: {reason}");
+                        skipped?.Add(name);
+                        continue;
+                    }
+
                     if (!packIds.Add(pack.Id))
                     {
                         Diagnostics.Warn($"pack folder '{name}' skipped: the pack id '{pack.Id}' is already used");
@@ -145,14 +154,7 @@ namespace InFalsusChartLoader
                     continue;
                 }
 
-                if (isPack)
-                {
-                    Diagnostics.Warn($"pack folder '{name}' skipped: {reason}");
-                    skipped?.Add(name);
-                    continue;
-                }
-
-                if (!ChartInfoReader.TryRead(folder, out ChartInfo info, out reason))
+                if (!ok)
                 {
                     Diagnostics.Warn($"chart folder '{name}' skipped: {reason}");
                     skipped?.Add(name);
@@ -201,7 +203,8 @@ namespace InFalsusChartLoader
             {
                 string name = Path.GetFileName(folder);
 
-                if (ChartInfoReader.IsPackFolder(folder))
+                bool ok = ChartInfoReader.Read(folder, out _, out ChartInfo info, out bool isPack, out string reason);
+                if (isPack)
                 {
                     Diagnostics.Warn($"chart folder '{name}' in pack '{pack.FolderName}' skipped: " +
                                      "a pack root is not accepted inside a pack");
@@ -209,7 +212,7 @@ namespace InFalsusChartLoader
                     continue;
                 }
 
-                if (!ChartInfoReader.TryRead(folder, out ChartInfo info, out string reason))
+                if (!ok)
                 {
                     Diagnostics.Warn($"chart folder '{name}' in pack '{pack.FolderName}' skipped: {reason}");
                     skipped?.Add(name);

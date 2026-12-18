@@ -132,12 +132,7 @@ namespace InFalsusChartLoader
             song = none;
             if (!_map.TryGetValue(KeyOf(pack), out string name)) return SongCatalog.IsCustomPack(pack);
 
-            foreach (KeyValuePair<ushort, ChartInfo> live in SongCatalog.ById)
-            {
-                if (live.Value.BaseName != name) continue;
-                song = live.Key;
-                break;
-            }
+            if (SongCatalog.TryIdOf(name, out ushort id)) song = id;
             return true;
         }
 

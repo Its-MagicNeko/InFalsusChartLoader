@@ -26,37 +26,18 @@ namespace InFalsusChartLoader
             IntPtr resume = MethodResolver.ByName("_Dg", "_KiA");
             if (resume == IntPtr.Zero) return false;
 
-            byte[] pausePrologue = Prologue(pause);
-            _musicPause = new NativeHook<MusicPauseFn>
-            {
-                Target = pause,
-                Detour = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, double, IntPtr, void>)&MusicPauseDetour,
-            };
-            _musicPause.Attach();
-            _musicPauseTramp = _musicPause.Trampoline;
-            Diagnostics.Info("_Dg._hiA hooked");
-
-            byte[] resumePrologue = Prologue(resume);
-            _musicResume = new NativeHook<MusicResumeFn>
-            {
-                Target = resume,
-                Detour = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, float, double, IntPtr, void>)&MusicResumeDetour,
-            };
-            _musicResume.Attach();
-            _musicResumeTramp = _musicResume.Trampoline;
-            Diagnostics.Info("_Dg._KiA hooked");
-            return Landed(Hook.MusicPause, pause, pausePrologue) & Landed(Hook.MusicResume, resume, resumePrologue);
+            return Attach(Hook.MusicPause, pause,
+                          (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, double, IntPtr, void>)&MusicPauseDetour,
+                          out _musicPause, out _musicPauseTramp)
+                 & Attach(Hook.MusicResume, resume,
+                          (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, float, double, IntPtr, void>)&MusicResumeDetour,
+                          out _musicResume, out _musicResumeTramp);
         }
 
         private static void DetachPause()
         {
-            _musicResume?.Detach();
-            _musicResume = null;
-            _musicResumeTramp = null;
-
-            _musicPause?.Detach();
-            _musicPause = null;
-            _musicPauseTramp = null;
+            Detach(ref _musicResume, ref _musicResumeTramp);
+            Detach(ref _musicPause, ref _musicPauseTramp);
         }
 
         /// <summary>Holds this mod's clip when the game pauses its music.</summary>

@@ -16,26 +16,13 @@ namespace InFalsusChartLoader
         private static bool InstallChartLoad()
         {
             IntPtr target = MethodResolver.ByName("_s", "_VA");
-            if (target == IntPtr.Zero) return false;
-
-            byte[] prologue = Prologue(target);
-            _va = new NativeHook<VaFn>
-            {
-                Target = target,
-                Detour = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, IntPtr>)&VaDetour,
-            };
-            _va.Attach();
-            _vaTramp = _va.Trampoline;
-            Diagnostics.Info("_s._VA hooked");
-            return Landed(Hook.ChartLoader, target, prologue);
+            return target != IntPtr.Zero &&
+                   Attach(Hook.ChartLoader, target,
+                          (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, IntPtr>)&VaDetour,
+                          out _va, out _vaTramp);
         }
 
-        private static void DetachChartLoad()
-        {
-            _va?.Detach();
-            _va = null;
-            _vaTramp = null;
-        }
+        private static void DetachChartLoad() => Detach(ref _va, ref _vaTramp);
 
         /// <summary>Serves this mod's charts and passes everything else through.</summary>
         [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]

@@ -61,7 +61,7 @@ namespace InFalsusChartLoader
             if (songInfo == IntPtr.Zero) return false;
 
             if (!Offsets.Ready) return false;
-            return SongCatalog.CustomSongIds.Contains(Memory.U16(songInfo + Offsets.Song.Id));
+            return SongCatalog.ById.ContainsKey(Memory.U16(songInfo + Offsets.Song.Id));
         }
 
         /// <summary>Opens <c>IFCL.sav</c> and prepares the result table.</summary>
@@ -70,7 +70,7 @@ namespace InFalsusChartLoader
             if (Ready) return;
             try
             {
-                IntPtr save = PlayerSave();
+                IntPtr save = Selection.Save();
                 int containerField = FieldResolver.Field("_NH", "_DEb");
                 if (containerField < 0) { PrepareFailed("no field"); return; }
                 SaveContainer = containerField;
@@ -171,19 +171,6 @@ namespace InFalsusChartLoader
             Diagnostics.Error("the custom results could not be prepared; the custom songs' scores " +
                               "will not be read or saved: " + why);
 
-        /// <summary>The player's save object.</summary>
-        private static IntPtr PlayerSave()
-        {
-            IntPtr klass = FieldResolver.ClassPointer("_NH");
-            if (klass == IntPtr.Zero) return IntPtr.Zero;
-
-            IntPtr statics = FieldResolver.Statics(klass);
-            if (statics == IntPtr.Zero) return IntPtr.Zero;
-
-            IntPtr save = Memory.Ptr(statics);
-            return Memory.LooksLikeObject(save) ? save : IntPtr.Zero;
-        }
-
         /// <summary>Keeps one of this mod's objects alive for the session.</summary>
         private static void Root(ref IntPtr handle, IntPtr obj)
         {
@@ -239,6 +226,8 @@ namespace InFalsusChartLoader
             }
         }
 
+        private static IntPtr _saveMethod;
+
         /// <summary>Writes the table to <c>IFCL.sav</c>.</summary>
         internal static void Save()
         {
@@ -246,9 +235,12 @@ namespace InFalsusChartLoader
 
             try
             {
-                IntPtr klass = Il2CppInterop.Runtime.IL2CPP.il2cpp_object_get_class(Container);
-                IntPtr method = klass == IntPtr.Zero ? IntPtr.Zero : MethodOn(klass, "_JOA", 0);
-                if (method == IntPtr.Zero)
+                if (_saveMethod == IntPtr.Zero)
+                {
+                    IntPtr klass = Il2CppInterop.Runtime.IL2CPP.il2cpp_object_get_class(Container);
+                    _saveMethod = MethodResolver.MethodOn(klass, "_JOA", 0);
+                }
+                if (_saveMethod == IntPtr.Zero)
                 {
                     SaveFailed("the save method is not on the container in this build");
                     return;
@@ -260,7 +252,7 @@ namespace InFalsusChartLoader
                 Writing = true;
                 try
                 {
-                    Il2CppInterop.Runtime.IL2CPP.il2cpp_runtime_invoke(method, Container, null, ref raised);
+                    Il2CppInterop.Runtime.IL2CPP.il2cpp_runtime_invoke(_saveMethod, Container, null, ref raised);
                 }
                 finally
                 {
@@ -553,39 +545,13 @@ namespace InFalsusChartLoader
         /// <summary>A <c>byte[]</c> of this game's heap.</summary>
         private static IntPtr ByteArray(int count)
         {
-            IntPtr arrayClass = BorrowedByteArrayClass();
-            if (arrayClass == IntPtr.Zero)
-            {
-                IntPtr byteClass = Il2CppInterop.Runtime.IL2CPP.GetIl2CppClass("mscorlib.dll", "System", "Byte");
-                if (byteClass == IntPtr.Zero) return IntPtr.Zero;
+            IntPtr byteClass = Il2CppInterop.Runtime.IL2CPP.GetIl2CppClass("mscorlib.dll", "System", "Byte");
+            if (byteClass == IntPtr.Zero) return IntPtr.Zero;
 
-                arrayClass = Il2CppInterop.Runtime.IL2CPP.il2cpp_array_class_get(byteClass, 1);
-            }
+            IntPtr arrayClass = Il2CppInterop.Runtime.IL2CPP.il2cpp_array_class_get(byteClass, 1);
             if (arrayClass == IntPtr.Zero) return IntPtr.Zero;
 
             return Il2CppInterop.Runtime.IL2CPP.il2cpp_array_new(arrayClass, (ulong)count);
-        }
-
-        /// <summary>The class of the game container's write-cache array.</summary>
-        private static IntPtr BorrowedByteArrayClass()
-        {
-            try
-            {
-                if (FieldWrittenBytes <= 0) return IntPtr.Zero;
-
-                IntPtr save = PlayerSave();
-                IntPtr official = save == IntPtr.Zero ? IntPtr.Zero : Memory.Ptr(save + SaveContainer);
-                if (!Memory.LooksLikeObject(official)) return IntPtr.Zero;
-
-                IntPtr sample = Memory.Ptr(official + FieldWrittenBytes);
-                if (!Memory.LooksLikeObject(sample)) return IntPtr.Zero;
-
-                return Il2CppInterop.Runtime.IL2CPP.il2cpp_object_get_class(sample);
-            }
-            catch (Exception)
-            {
-                return IntPtr.Zero;
-            }
         }
 
         // ---------------------------------------------------------------- resolution
@@ -617,37 +583,18 @@ namespace InFalsusChartLoader
         /// <summary>A field's offset on one class.</summary>
         private static int FieldOn(IntPtr klass, string name)
         {
-            if (klass == IntPtr.Zero) return -1;
+            int offset = FieldResolver.FieldOn(klass, name);
+            if (offset > 0) return offset;
 
-            try
-            {
-                IntPtr field = Il2CppInterop.Runtime.IL2CPP.il2cpp_class_get_field_from_name(klass, name);
-                if (field == IntPtr.Zero)
-                {
-                    Diagnostics.Error($"{name}: no usable field by that name in this build");
-                    return -1;
-                }
-
-                int offset = (int)Il2CppInterop.Runtime.IL2CPP.il2cpp_field_get_offset(field);
-                if (offset <= 0)
-                {
-                    Diagnostics.Error($"{name}: no usable field by that name in this build");
-                    return -1;
-                }
-
-                return offset;
-            }
-            catch (Exception)
-            {
-                Diagnostics.Error($"{name}: no usable field by that name in this build");
-                return -1;
-            }
+            Diagnostics.Error($"{name}: no usable field by that name in this build");
+            return -1;
         }
 
         /// <summary>A method by name and parameter count.</summary>
         internal static IntPtr MethodOn(IntPtr klass, string name, int parameters, bool genericOnly = false)
         {
             if (klass == IntPtr.Zero) return IntPtr.Zero;
+            if (!genericOnly) return MethodResolver.MethodOn(klass, name, parameters);
 
             IntPtr iter = IntPtr.Zero;
             IntPtr method;
@@ -655,7 +602,7 @@ namespace InFalsusChartLoader
             {
                 if (Il2CppInterop.Runtime.IL2CPP.il2cpp_method_get_name_(method) != name) continue;
                 if ((int)Il2CppInterop.Runtime.IL2CPP.il2cpp_method_get_param_count(method) != parameters) continue;
-                if (genericOnly && !Il2CppInterop.Runtime.IL2CPP.il2cpp_method_is_generic(method)) continue;
+                if (!Il2CppInterop.Runtime.IL2CPP.il2cpp_method_is_generic(method)) continue;
                 return method;
             }
             return IntPtr.Zero;

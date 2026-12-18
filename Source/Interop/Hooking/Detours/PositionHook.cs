@@ -66,47 +66,18 @@ namespace InFalsusChartLoader
             }
             _noSong = (delegate* unmanaged[Cdecl]<IntPtr, ushort>)noSong;
 
-            byte[] currentPrologue = Prologue(current);
-            _currentPack = new NativeHook<CurrentPackFn>
-            {
-                Target = current,
-                Detour = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, ushort>)&CurrentPackDetour,
-            };
-            _currentPack.Attach();
-            _currentPackTramp = _currentPack.Trampoline;
-
-            byte[] selectPrologue = Prologue(select);
-            _selectPack = new NativeHook<SelectPackFn>
-            {
-                Target = select,
-                Detour = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, ushort, IntPtr, void>)&SelectPackDetour,
-            };
-            _selectPack.Attach();
-            _selectPackTramp = _selectPack.Trampoline;
-
-            byte[] savedPrologue = Prologue(saved);
-            _savedSong = new NativeHook<SavedSongFn>
-            {
-                Target = saved,
-                Detour = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, ushort, IntPtr, ushort>)&SavedSongDetour,
-            };
-            _savedSong.Attach();
-            _savedSongTramp = _savedSong.Trampoline;
-
-            byte[] savePrologue = Prologue(save);
-            _saveSong = new NativeHook<SaveSongFn>
-            {
-                Target = save,
-                Detour = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, ushort, ushort, IntPtr, void>)&SaveSongDetour,
-            };
-            _saveSong.Attach();
-            _saveSongTramp = _saveSong.Trampoline;
-
-            Diagnostics.Info("_NH._aoA/_hoA/_zNA/_ZNA hooked");
-            return Landed(Hook.CurrentPack, current, currentPrologue)
-                 & Landed(Hook.SelectPack, select, selectPrologue)
-                 & Landed(Hook.SavedSong, saved, savedPrologue)
-                 & Landed(Hook.SaveSong, save, savePrologue);
+            return Attach(Hook.CurrentPack, current,
+                          (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, ushort>)&CurrentPackDetour,
+                          out _currentPack, out _currentPackTramp)
+                 & Attach(Hook.SelectPack, select,
+                          (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, ushort, IntPtr, void>)&SelectPackDetour,
+                          out _selectPack, out _selectPackTramp)
+                 & Attach(Hook.SavedSong, saved,
+                          (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, ushort, IntPtr, ushort>)&SavedSongDetour,
+                          out _savedSong, out _savedSongTramp)
+                 & Attach(Hook.SaveSong, save,
+                          (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, ushort, ushort, IntPtr, void>)&SaveSongDetour,
+                          out _saveSong, out _saveSongTramp);
         }
 
         /// <summary>Keeps the positions in <c>IFCL.sav</c>'s selection slot, and saves it whenever the game saves its own.</summary>
@@ -126,37 +97,15 @@ namespace InFalsusChartLoader
             IntPtr request = MethodResolver.ByRuntime("_NH", "_SoA");
             if (writeCode == IntPtr.Zero || readCode == IntPtr.Zero || request == IntPtr.Zero) return false;
 
-            byte[] writePrologue = Prologue(writeCode);
-            _slotWrite = new NativeHook<SlotFn>
-            {
-                Target = writeCode,
-                Detour = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, IntPtr, void>)&SlotWriteDetour,
-            };
-            _slotWrite.Attach();
-            _slotWriteTramp = _slotWrite.Trampoline;
-
-            byte[] readPrologue = Prologue(readCode);
-            _slotRead = new NativeHook<SlotFn>
-            {
-                Target = readCode,
-                Detour = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, IntPtr, void>)&SlotReadDetour,
-            };
-            _slotRead.Attach();
-            _slotReadTramp = _slotRead.Trampoline;
-
-            byte[] requestPrologue = Prologue(request);
-            _saveRequest = new NativeHook<SaveRequestFn>
-            {
-                Target = request,
-                Detour = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, void>)&SaveRequestDetour,
-            };
-            _saveRequest.Attach();
-            _saveRequestTramp = _saveRequest.Trampoline;
-
-            Diagnostics.Info("the selection slot's formatter and _NH._SoA hooked");
-            return Landed(Hook.SlotWrite, writeCode, writePrologue)
-                 & Landed(Hook.SlotRead, readCode, readPrologue)
-                 & Landed(Hook.SaveRequest, request, requestPrologue);
+            return Attach(Hook.SlotWrite, writeCode,
+                          (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, IntPtr, void>)&SlotWriteDetour,
+                          out _slotWrite, out _slotWriteTramp)
+                 & Attach(Hook.SlotRead, readCode,
+                          (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, IntPtr, void>)&SlotReadDetour,
+                          out _slotRead, out _slotReadTramp)
+                 & Attach(Hook.SaveRequest, request,
+                          (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, void>)&SaveRequestDetour,
+                          out _saveRequest, out _saveRequestTramp);
         }
 
         /// <summary>The class of the formatter the game writes `GeneralSaveStateV5.PackIdToSelectedSongId` with.</summary>
@@ -176,33 +125,13 @@ namespace InFalsusChartLoader
 
         private static void DetachPositions()
         {
-            _saveRequest?.Detach();
-            _saveRequest = null;
-            _saveRequestTramp = null;
-
-            _slotRead?.Detach();
-            _slotRead = null;
-            _slotReadTramp = null;
-
-            _slotWrite?.Detach();
-            _slotWrite = null;
-            _slotWriteTramp = null;
-
-            _saveSong?.Detach();
-            _saveSong = null;
-            _saveSongTramp = null;
-
-            _savedSong?.Detach();
-            _savedSong = null;
-            _savedSongTramp = null;
-
-            _selectPack?.Detach();
-            _selectPack = null;
-            _selectPackTramp = null;
-
-            _currentPack?.Detach();
-            _currentPack = null;
-            _currentPackTramp = null;
+            Detach(ref _saveRequest, ref _saveRequestTramp);
+            Detach(ref _slotRead, ref _slotReadTramp);
+            Detach(ref _slotWrite, ref _slotWriteTramp);
+            Detach(ref _saveSong, ref _saveSongTramp);
+            Detach(ref _savedSong, ref _savedSongTramp);
+            Detach(ref _selectPack, ref _selectPackTramp);
+            Detach(ref _currentPack, ref _currentPackTramp);
         }
 
         /// <summary>Answers the custom pack last stopped at, and a game pack from the game's save.</summary>

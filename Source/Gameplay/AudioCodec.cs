@@ -4,7 +4,7 @@ using System.IO;
 namespace InFalsusChartLoader
 {
     /// <summary>Turns a plain audio file into the bytes the game's reader expects.</summary>
-    internal static class AudioCodec
+    internal static unsafe class AudioCodec
     {
         private const ulong Gold = 0x9E3779B97F4A7C15;
         private const ulong Mul1 = 0xD6E8FEB86659FD93;
@@ -27,7 +27,14 @@ namespace InFalsusChartLoader
             byte[] bytes;
             try
             {
-                bytes = File.ReadAllBytes(path);
+                bytes = ReadWithoutTags(path, out bool emptyFile);
+                if (emptyFile)
+                {
+#if DEBUG
+                    reason = $"{Path.GetFileName(path)} is empty";
+#endif
+                    return null;
+                }
             }
             catch (Exception e)
             {
@@ -42,63 +49,85 @@ namespace InFalsusChartLoader
             if (bytes.Length == 0)
             {
 #if DEBUG
-                reason = $"{Path.GetFileName(path)} is empty";
-#endif
-                return null;
-            }
-
-            bytes = SkipTags(bytes);
-            if (bytes.Length == 0)
-            {
-#if DEBUG
                 reason = $"{Path.GetFileName(path)} holds only tag data";
 #endif
                 return null;
             }
 
             ulong seed = unchecked(Gold * (uint)bytes.Length);
+            int fullWords = bytes.Length >> 3;
 
-            int i = 0;
-            while (i < bytes.Length)
+            fixed (byte* ptr = bytes)
             {
-                long position = i;
-                ulong word = Word(position >> 3, seed);
+                ulong* words = (ulong*)ptr;
+                for (int w = 0; w < fullWords; w++)
+                    words[w] ^= Word(w, seed);
 
-                int groupEnd = (int)Math.Min(((position >> 3) + 1) << 3, bytes.Length);
-                for (; i < groupEnd; i++)
-                    bytes[i] ^= (byte)(word >> (int)(8 * ((long)i & 7)));
+                int tailStart = fullWords << 3;
+                if (tailStart < bytes.Length)
+                {
+                    ulong tail = Word(fullWords, seed);
+                    for (int i = tailStart; i < bytes.Length; i++)
+                        ptr[i] ^= (byte)(tail >> ((i & 7) << 3));
+                }
             }
 
             return new Prepared { Bytes = bytes };
         }
 
-        /// <summary>Drops the tags the game's reader would otherwise treat as audio.</summary>
-        private static byte[] SkipTags(byte[] bytes)
+        /// <summary>Reads the audio payload of a file.</summary>
+        private static byte[] ReadWithoutTags(string path, out bool emptyFile)
         {
-            int start = 0;
-            int end = bytes.Length;
-
-            if (end >= 10 && bytes[0] == 'I' && bytes[1] == 'D' && bytes[2] == '3')
+            emptyFile = false;
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            long totalLength = stream.Length;
+            if (totalLength == 0)
             {
-                int version = bytes[3];
-                int size = version == 2
-                    ? ((bytes[6] & 0x7F) << 14) | ((bytes[7] & 0x7F) << 7) | (bytes[8] & 0x7F)
-                    : ((bytes[6] & 0x7F) << 21) | ((bytes[7] & 0x7F) << 14) |
-                      ((bytes[8] & 0x7F) << 7) | (bytes[9] & 0x7F);
-
-                int total = 10 + size;
-                if (version >= 4 && (bytes[5] & 0x10) != 0) total += 10;
-                if (total > 0 && total <= end) start = total;
+                emptyFile = true;
+                return Array.Empty<byte>();
             }
 
-            if (end - start >= 128 &&
-                bytes[end - 128] == 'T' && bytes[end - 127] == 'A' && bytes[end - 126] == 'G')
-                end -= 128;
+            long start = 0;
+            long end = totalLength;
 
-            if (start == 0 && end == bytes.Length) return bytes;
+            if (totalLength >= 10)
+            {
+                Span<byte> header = stackalloc byte[10];
+                if (stream.Read(header) == 10 &&
+                    header[0] == 'I' && header[1] == 'D' && header[2] == '3')
+                {
+                    int version = header[3];
+                    int size = version == 2
+                        ? ((header[6] & 0x7F) << 14) | ((header[7] & 0x7F) << 7) | (header[8] & 0x7F)
+                        : ((header[6] & 0x7F) << 21) | ((header[7] & 0x7F) << 14) |
+                          ((header[8] & 0x7F) << 7) | (header[9] & 0x7F);
 
-            var audio = new byte[end - start];
-            Buffer.BlockCopy(bytes, start, audio, 0, audio.Length);
+                    long tagEnd = 10L + size + (version >= 4 && (header[5] & 0x10) != 0 ? 10 : 0);
+                    if (tagEnd > 0 && tagEnd <= end) start = tagEnd;
+                }
+            }
+
+            if (end - start >= 128)
+            {
+                Span<byte> tag = stackalloc byte[3];
+                stream.Position = end - 128;
+                if (stream.Read(tag) == 3 && tag[0] == 'T' && tag[1] == 'A' && tag[2] == 'G')
+                    end -= 128;
+            }
+
+            int length = (int)(end - start);
+            if (length <= 0) return Array.Empty<byte>();
+
+            var audio = new byte[length];
+            stream.Position = start;
+            int read = 0;
+            while (read < length)
+            {
+                int n = stream.Read(audio, read, length - read);
+                if (n <= 0) break;
+                read += n;
+            }
+
             return audio;
         }
 

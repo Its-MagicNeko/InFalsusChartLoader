@@ -35,37 +35,18 @@ namespace InFalsusChartLoader
 
             CompleteRead = (delegate* unmanaged[Cdecl]<IntPtr, uint, void>)bga;
 
-            byte[] zgAPrologue = Prologue(zgA);
-            _zga = new NativeHook<ZgAFn>
-            {
-                Target = zgA,
-                Detour = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, void>)&ZgADetour,
-            };
-            _zga.Attach();
-            _zgaTramp = _zga.Trampoline;
-            Diagnostics.Info("_J._hF._ZgA hooked");
-
-            byte[] djaPrologue = Prologue(dja);
-            _dja = new NativeHook<DjaFn>
-            {
-                Target = dja,
-                Detour = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, byte>)&DjaDetour,
-            };
-            _dja.Attach();
-            _djaTramp = _dja.Trampoline;
-            Diagnostics.Info("_BG._DJA hooked");
-            return Landed(Hook.AudioRead, zgA, zgAPrologue) & Landed(Hook.AudioName, dja, djaPrologue);
+            return Attach(Hook.AudioRead, zgA,
+                          (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, void>)&ZgADetour,
+                          out _zga, out _zgaTramp)
+                 & Attach(Hook.AudioName, dja,
+                          (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, byte>)&DjaDetour,
+                          out _dja, out _djaTramp);
         }
 
         private static void DetachAudioLoad()
         {
-            _dja?.Detach();
-            _dja = null;
-            _djaTramp = null;
-
-            _zga?.Detach();
-            _zga = null;
-            _zgaTramp = null;
+            Detach(ref _dja, ref _djaTramp);
+            Detach(ref _zga, ref _zgaTramp);
             CompleteRead = null;
         }
 

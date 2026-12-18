@@ -15,9 +15,6 @@ namespace InFalsusChartLoader
         /// <summary>`SongInfo.ChartInfos` — read only to tell a filled payload from a zeroed one.</summary>
         private static int SongInfoCharts => Offsets.Song.Charts;
 
-        /// <summary>The four flags, in difficulty order. The same set the chart records are written with.</summary>
-        private static readonly byte[] DifficultyFlags = { 1, 2, 4, 8 };
-
         private static IntPtr _payload;
 
         private static bool _fieldsAsked;
@@ -203,19 +200,26 @@ namespace InFalsusChartLoader
             return FromScene();
         }
 
+        /// <summary>The player's save object, or zero.</summary>
+        internal static IntPtr Save()
+        {
+            if (_saveClass == IntPtr.Zero) _saveClass = FieldResolver.ClassPointer("_NH");
+            if (_saveClass == IntPtr.Zero) return IntPtr.Zero;
+
+            IntPtr statics = FieldResolver.Statics(_saveClass);
+            if (statics == IntPtr.Zero) return IntPtr.Zero;
+
+            IntPtr save = Memory.Ptr(statics);
+            return Memory.LooksLikeObject(save) ? save : IntPtr.Zero;
+        }
+
         /// <summary>The difficulty stored in the save.</summary>
         private static int FromSave()
         {
             if (_saveMissing) return -1;
 
-            if (_saveClass == IntPtr.Zero) _saveClass = FieldResolver.ClassPointer("_NH");
-            if (_saveClass == IntPtr.Zero) return -1;
-
-            IntPtr statics = FieldResolver.Statics(_saveClass);
-            if (statics == IntPtr.Zero) return -1;
-
-            IntPtr save = Memory.Ptr(statics);
-            if (!Memory.LooksLikeObject(save)) return -1;
+            IntPtr save = Save();
+            if (save == IntPtr.Zero) return -1;
 
             if (SaveContainer == Offsets.Unresolved)
             {
@@ -254,10 +258,7 @@ namespace InFalsusChartLoader
             IntPtr klass = Il2CppInterop.Runtime.IL2CPP.il2cpp_object_get_class(instance);
             if (klass == IntPtr.Zero) { Diagnostics.Error($"{name}: no class to ask in this build"); return -1; }
 
-            IntPtr field = Il2CppInterop.Runtime.IL2CPP.il2cpp_class_get_field_from_name(klass, name);
-            if (field == IntPtr.Zero) { Diagnostics.Error($"{name}: no field by that name in this build"); return -1; }
-
-            int offset = (int)Il2CppInterop.Runtime.IL2CPP.il2cpp_field_get_offset(field);
+            int offset = FieldResolver.FieldOn(klass, name);
             if (offset <= 0) { Diagnostics.Error($"{name}: no field by that name in this build"); return -1; }
 
             return offset;
@@ -317,11 +318,6 @@ namespace InFalsusChartLoader
         private static IntPtr Payload() => Fields() ? _payload : IntPtr.Zero;
 
         /// <summary>A `ChartDifficultyFlag` as an index into the four difficulty slots, or -1.</summary>
-        private static int IndexOf(byte flag)
-        {
-            for (int i = 0; i < DifficultyFlags.Length; i++)
-                if (DifficultyFlags[i] == flag) return i;
-            return -1;
-        }
+        private static int IndexOf(byte flag) => SongCatalog.DifficultyIndexOf(flag);
     }
 }

@@ -1,20 +1,20 @@
 using System;
 using System.Collections.Generic;
-using System.Reflection;
 
 namespace InFalsusChartLoader
 {
     /// <summary>Resolves a game field's offset by name.</summary>
-    internal static class FieldResolver
+    internal static unsafe class FieldResolver
     {
-        private const BindingFlags AnyField =
-            BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance;
-
         /// <summary>The class and monitor pointers every IL2CPP object starts with.</summary>
         private const int ObjectHeader = Offsets.Runtime.ObjectHeader;
 
         private static int _asked;
         private static int _unresolved;
+
+        private static readonly Dictionary<string, int> Measured = new Dictionary<string, int>(StringComparer.Ordinal);
+        private static readonly Dictionary<(string, string), int> FieldCache = new Dictionary<(string, string), int>();
+        private static readonly Dictionary<string, int> ValueSizeCache = new Dictionary<string, int>(StringComparer.Ordinal);
 
         /// <summary>The line a Release build carries: how many names this mod reads by were answered.</summary>
         internal static string Stats() =>
@@ -41,7 +41,8 @@ namespace InFalsusChartLoader
         /// <summary>An enum member's value by name, or -1 when it cannot be resolved.</summary>
         internal static int EnumValue(string typeName, string memberName)
         {
-            if (!InteropTypeIndex.Resolve(typeName, out Type type) || !type.IsEnum)
+            if (!InteropTypeIndex.Resolve(typeName, out IntPtr klass) ||
+                !Il2CppInterop.Runtime.IL2CPP.il2cpp_class_is_enum(klass))
             {
                 _unresolved++;
                 Diagnostics.Error($"{typeName}.{memberName}: no enum member by that name in this build");
@@ -50,17 +51,18 @@ namespace InFalsusChartLoader
 
             try
             {
-                FieldInfo member = type.GetField(memberName, BindingFlags.Public | BindingFlags.Static);
-                object raw = member?.GetRawConstantValue();
-                if (raw == null)
+                IntPtr field = Il2CppInterop.Runtime.IL2CPP.il2cpp_class_get_field_from_name(klass, memberName);
+                if (field == IntPtr.Zero)
                 {
                     _unresolved++;
                     Diagnostics.Error($"{typeName}.{memberName}: no enum member by that name in this build");
                     return -1;
                 }
 
+                int value = 0;
+                Il2CppInterop.Runtime.IL2CPP.il2cpp_field_static_get_value(field, &value);
                 _asked++;
-                return Convert.ToInt32(raw);
+                return value;
             }
             catch (Exception e)
             {
@@ -70,10 +72,6 @@ namespace InFalsusChartLoader
                 return -1;
             }
         }
-
-        // ---------------------------------------------------------------- sizes
-
-        private static readonly Dictionary<string, int> Measured = new Dictionary<string, int>();
 
         /// <summary>The element size of an IL2CPP array, or -1 when it cannot be read.</summary>
         internal static int ElementSize(IntPtr array, string label)
@@ -115,26 +113,9 @@ namespace InFalsusChartLoader
             return -1;
         }
 
-        /// <summary>The class pointer for a generated type.</summary>
-        internal static IntPtr ClassPointer(string typeName)
-        {
-            if (!InteropTypeIndex.Resolve(typeName, out Type type)) return IntPtr.Zero;
-
-            try
-            {
-                FieldInfo pointer = typeof(Il2CppInterop.Runtime.Il2CppClassPointerStore<>)
-                    .MakeGenericType(type)
-                    .GetField("NativeClassPtr", BindingFlags.Public | BindingFlags.Static);
-
-                return pointer == null ? IntPtr.Zero : (IntPtr)pointer.GetValue(null);
-            }
-            catch (Exception e)
-            {
-                Diagnostics.Warn($"{typeName}: the class pointer read failed: {Diagnostics.Describe(e)}");
-                Diagnostics.Error($"{typeName}: no class to ask in this build");
-                return IntPtr.Zero;
-            }
-        }
+        /// <summary>The class pointer for a game type.</summary>
+        internal static IntPtr ClassPointer(string typeName) =>
+            InteropTypeIndex.Resolve(typeName, out IntPtr klass) ? klass : IntPtr.Zero;
 
         /// <summary>A class's statics block.</summary>
         internal static IntPtr Statics(IntPtr klass)
@@ -143,32 +124,51 @@ namespace InFalsusChartLoader
             return Memory.Ptr(klass + Offsets.Runtime.ClassStatics);
         }
 
+        /// <summary>Field offset on a class, or -1.</summary>
+        internal static int FieldOn(IntPtr klass, string fieldName)
+        {
+            if (klass == IntPtr.Zero) return -1;
+            IntPtr field = Il2CppInterop.Runtime.IL2CPP.il2cpp_class_get_field_from_name(klass, fieldName);
+            return field == IntPtr.Zero ? -1 : (int)Il2CppInterop.Runtime.IL2CPP.il2cpp_field_get_offset(field);
+        }
+
         /// <summary>The size of a value type, or -1 when it cannot be resolved.</summary>
         internal static int ValueSize(string typeName)
         {
+            if (ValueSizeCache.TryGetValue(typeName, out int cached)) return cached;
+
             IntPtr klass = ClassPointer(typeName);
-            if (klass == IntPtr.Zero || !IsValueType(klass)) return -1;
+            if (klass == IntPtr.Zero || !Il2CppInterop.Runtime.IL2CPP.il2cpp_class_is_valuetype(klass)) return -1;
 
             long boxed = Il2CppInterop.Runtime.IL2CPP.il2cpp_class_instance_size(klass);
-            return boxed > ObjectHeader ? (int)(boxed - ObjectHeader) : -1;
+            if (boxed <= ObjectHeader) return -1;
+
+            int size = (int)(boxed - ObjectHeader);
+            ValueSizeCache[typeName] = size;
+            return size;
         }
 
         private static bool TryField(string typeName, string fieldName, out int offset)
         {
+            var key = (typeName, fieldName);
+            if (FieldCache.TryGetValue(key, out offset)) return offset >= 0;
+
             offset = 0;
 
             try
             {
-                if (!InteropTypeIndex.Resolve(typeName, out Type type)) return false;
+                if (!InteropTypeIndex.Resolve(typeName, out IntPtr klass)) return false;
 
-                FieldInfo pointer = PointerField(type, fieldName);
-                if (pointer == null) return false;
+                IntPtr field = Il2CppInterop.Runtime.IL2CPP.il2cpp_class_get_field_from_name(klass, fieldName);
+                if (field == IntPtr.Zero)
+                {
+                    FieldCache[key] = -1;
+                    return false;
+                }
 
-                IntPtr info = (IntPtr)pointer.GetValue(null);
-                if (info == IntPtr.Zero) return false;
-
-                offset = (int)Il2CppInterop.Runtime.IL2CPP.il2cpp_field_get_offset(info) -
-                         (IsValueType(ClassOf(type)) ? ObjectHeader : 0);
+                offset = (int)Il2CppInterop.Runtime.IL2CPP.il2cpp_field_get_offset(field) -
+                         (Il2CppInterop.Runtime.IL2CPP.il2cpp_class_is_valuetype(klass) ? ObjectHeader : 0);
+                FieldCache[key] = offset;
                 return true;
             }
             catch (Exception e)
@@ -177,44 +177,6 @@ namespace InFalsusChartLoader
             }
 
             return false;
-        }
-
-        /// <summary>The IL2CPP class of a generated <see cref="Type"/>.</summary>
-        private static IntPtr ClassOf(Type type)
-        {
-            try
-            {
-                FieldInfo pointer = typeof(Il2CppInterop.Runtime.Il2CppClassPointerStore<>)
-                    .MakeGenericType(type)
-                    .GetField("NativeClassPtr", BindingFlags.Public | BindingFlags.Static);
-
-                return pointer == null ? IntPtr.Zero : (IntPtr)pointer.GetValue(null);
-            }
-            catch (Exception)
-            {
-                return IntPtr.Zero;
-            }
-        }
-
-        /// <summary>Whether an IL2CPP class is a value type.</summary>
-        private static bool IsValueType(IntPtr klass)
-        {
-            IntPtr parent = Il2CppInterop.Runtime.IL2CPP.il2cpp_class_get_parent(klass);
-            if (parent == IntPtr.Zero) return false;
-
-            return Il2CppInterop.Runtime.IL2CPP.il2cpp_class_get_name_(parent) == "ValueType";
-        }
-
-        /// <summary>The generated `NativeFieldInfoPtr_` static for a field.</summary>
-        private static FieldInfo PointerField(Type type, string fieldName)
-        {
-            for (Type t = type; t != null; t = t.BaseType)
-            {
-                FieldInfo f = t.GetField("NativeFieldInfoPtr_" + fieldName, AnyField | BindingFlags.DeclaredOnly);
-                if (f != null) return f;
-            }
-
-            return null;
         }
     }
 }

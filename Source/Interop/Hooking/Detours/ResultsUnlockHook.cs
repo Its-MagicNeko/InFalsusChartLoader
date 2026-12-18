@@ -47,24 +47,12 @@ namespace InFalsusChartLoader
                 return false;
             }
 
-            byte[] prologue = Prologue(target);
-            _unlockFill = new NativeHook<UnlockFillFn>
-            {
-                Target = target,
-                Detour = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, IntPtr, void>)&UnlockFillDetour,
-            };
-            _unlockFill.Attach();
-            _unlockFillTramp = _unlockFill.Trampoline;
-            Diagnostics.Info("DifficultyUnlockContainer._GB hooked");
-            return Landed(Hook.ResultsUnlock, target, prologue);
+            return Attach(Hook.ResultsUnlock, target,
+                          (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, IntPtr, void>)&UnlockFillDetour,
+                          out _unlockFill, out _unlockFillTramp);
         }
 
-        private static void DetachResultsUnlock()
-        {
-            _unlockFill?.Detach();
-            _unlockFill = null;
-            _unlockFillTramp = null;
-        }
+        private static void DetachResultsUnlock() => Detach(ref _unlockFill, ref _unlockFillTramp);
 
         [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
         private static void UnlockFillDetour(IntPtr self, IntPtr before, IntPtr after, IntPtr methodInfo)

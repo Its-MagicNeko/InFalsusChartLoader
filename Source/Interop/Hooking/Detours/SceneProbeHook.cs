@@ -31,24 +31,12 @@ namespace InFalsusChartLoader
                 return false;
             }
 
-            byte[] prologue = Prologue(target);
-            _gate = new NativeHook<PlayGateFn>
-            {
-                Target = target,
-                Detour = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, byte>)&PlayGateDetour,
-            };
-            _gate.Attach();
-            _gateTramp = _gate.Trampoline;
-            Diagnostics.Info("SongSelectScene._sN hooked");
-            return Landed(Hook.PlayGate, target, prologue);
+            return Attach(Hook.PlayGate, target,
+                          (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, byte>)&PlayGateDetour,
+                          out _gate, out _gateTramp);
         }
 
-        private static void DetachPlayGate()
-        {
-            _gate?.Detach();
-            _gate = null;
-            _gateTramp = null;
-        }
+        private static void DetachPlayGate() => Detach(ref _gate, ref _gateTramp);
 
         /// <summary>Answers exactly as the game would, and says what the answer was.</summary>
         [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
@@ -136,24 +124,12 @@ namespace InFalsusChartLoader
                 return false;
             }
 
-            byte[] prologue = Prologue(target);
-            _moveNext = new NativeHook<MoveNextFn>
-            {
-                Target = target,
-                Detour = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, byte>)&MoveNextDetour,
-            };
-            _moveNext.Attach();
-            _moveNextTramp = _moveNext.Trampoline;
-            Diagnostics.Info("CoreScene._CB.MoveNext hooked");
-            return Landed(Hook.SceneSwitch, target, prologue);
+            return Attach(Hook.SceneSwitch, target,
+                          (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, byte>)&MoveNextDetour,
+                          out _moveNext, out _moveNextTramp);
         }
 
-        private static void DetachSceneSwitch()
-        {
-            _moveNext?.Detach();
-            _moveNext = null;
-            _moveNextTramp = null;
-        }
+        private static void DetachSceneSwitch() => Detach(ref _moveNext, ref _moveNextTramp);
 
         /// <summary>Runs the step, then says which state it is now parked in.</summary>
         [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
@@ -169,6 +145,8 @@ namespace InFalsusChartLoader
                 try { AudioCatalog.ReleaseRetired(); }
                 catch (Exception e) { ReleaseFailed(e); }
                 try { PackVisuals.ReleaseRetired(); }
+                catch (Exception e) { ReleaseFailed(e); }
+                try { SongCatalog.ReleaseRetired(); }
                 catch (Exception e) { ReleaseFailed(e); }
             }
 

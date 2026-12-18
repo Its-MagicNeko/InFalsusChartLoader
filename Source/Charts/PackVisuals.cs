@@ -123,8 +123,18 @@ namespace InFalsusChartLoader
             if (hadEntry) Revision++;
 
             var entry = new Entry { Paths = resolved };
+            var textures = new Dictionary<(string, IntPtr), IntPtr>();
+
             for (int group = 0; group < SlotGroups.Length; group++)
             {
+                string path = resolved[group];
+                Png.Image image = JacketFactory.DecodePng(path, out reason);
+                if (image == null)
+                {
+                    RetireEntry(entry);
+                    return false;
+                }
+
                 int[] offsets = _slotOffsets[group];
 
                 for (int i = 0; i < offsets.Length; i++)
@@ -138,13 +148,25 @@ namespace InFalsusChartLoader
                         return false;
                     }
 
-                    IntPtr texture = JacketFactory.BuildMaskedTexture(resolved[group], origin, out reason);
-                    if (texture == IntPtr.Zero)
+                    IntPtr mask = JacketFactory.MainTexture(origin, out reason);
+                    if (mask == IntPtr.Zero)
                     {
                         RetireEntry(entry);
                         return false;
                     }
-                    entry.Textures.Add(texture);
+
+                    var texKey = (path, mask);
+                    if (!textures.TryGetValue(texKey, out IntPtr texture))
+                    {
+                        texture = JacketFactory.BuildMaskedTexture(image, mask, out reason);
+                        if (texture == IntPtr.Zero)
+                        {
+                            RetireEntry(entry);
+                            return false;
+                        }
+                        textures[texKey] = texture;
+                        entry.Textures.Add(texture);
+                    }
 
                     if (CloneInto(origin, destination, offset, texture, entry, out reason))
                         continue;

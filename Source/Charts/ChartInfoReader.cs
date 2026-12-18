@@ -37,10 +37,13 @@ namespace InFalsusChartLoader
                 return document.RootElement.Clone();
         }
 
-        /// <summary>Reads <paramref name="folder"/>'s <c>if</c> file.</summary>
-        internal static bool TryRead(string folder, out ChartInfo info, out string reason)
+        /// <summary>Reads a folder's <c>if</c> file.</summary>
+        internal static bool Read(string folder, out PackManifest pack, out ChartInfo info,
+                                  out bool isPack, out string reason)
         {
+            pack = null;
             info = null;
+            isPack = false;
             reason = null;
 
             string ifPath = Path.Combine(folder, InfoFileName);
@@ -92,6 +95,24 @@ namespace InFalsusChartLoader
                 return false;
             }
 
+            if (root.TryGetProperty("pack", out JsonElement flag) && flag.ValueKind == JsonValueKind.True)
+            {
+                isPack = true;
+                var builtPack = new PackManifest
+                {
+                    Folder = folder,
+                    FolderName = Path.GetFileName(folder),
+                };
+
+                if (!Text(root, "id", out builtPack.Id, out reason)) return false;
+                if (!LocalizedName(root, out builtPack.Names, out reason)) return false;
+                builtPack.Name = builtPack.Names[0];
+                if (!PackJackets(root, folder, out builtPack.JacketPaths, out reason)) return false;
+
+                pack = builtPack;
+                return true;
+            }
+
             string folderName = Path.GetFileName(folder);
             var built = new ChartInfo { Folder = folder, FolderName = folderName };
 
@@ -127,89 +148,6 @@ namespace InFalsusChartLoader
                             out reason)) return false;
 
             info = built;
-            return true;
-        }
-
-        /// <summary>Whether a folder's <c>if</c> file says the folder is a pack root.</summary>
-        internal static bool IsPackFolder(string folder)
-        {
-            string ifPath = Path.Combine(folder, InfoFileName);
-            if (!File.Exists(ifPath)) return false;
-
-            try
-            {
-                using JsonDocument document = JsonDocument.Parse(File.ReadAllText(ifPath), JsonOptions);
-                JsonElement root = document.RootElement;
-                return root.ValueKind == JsonValueKind.Object &&
-                       root.TryGetProperty("pack", out JsonElement flag) &&
-                       flag.ValueKind == JsonValueKind.True;
-            }
-            catch (Exception)
-            {
-                return false;
-            }
-        }
-
-        /// <summary>Reads a pack root's <c>if</c>; <paramref name="isPack"/> says whether it was a pack.</summary>
-        internal static bool TryReadPack(string folder, out PackManifest pack, out bool isPack, out string reason)
-        {
-            pack = null;
-            isPack = false;
-            reason = null;
-
-            string ifPath = Path.Combine(folder, InfoFileName);
-            if (!File.Exists(ifPath)) return false;
-
-            string text;
-            try
-            {
-                text = File.ReadAllText(ifPath);
-            }
-            catch (Exception e)
-            {
-#if DEBUG
-                reason = $"{InfoFileName} could not be read: {Diagnostics.Describe(e)}";
-#else
-                _ = e;
-#endif
-                return false;
-            }
-
-            JsonDocument document;
-            try
-            {
-                document = JsonDocument.Parse(text, JsonOptions);
-            }
-            catch (Exception e)
-            {
-#if DEBUG
-                reason = $"{InfoFileName} is not valid JSON: {Diagnostics.Describe(e)}";
-#else
-                _ = e;
-#endif
-                return false;
-            }
-
-            using JsonDocument owned = document;
-            JsonElement root = owned.RootElement;
-            if (root.ValueKind != JsonValueKind.Object) return false;
-
-            if (!root.TryGetProperty("pack", out JsonElement flag) || flag.ValueKind != JsonValueKind.True)
-                return false;
-
-            isPack = true;
-            var built = new PackManifest
-            {
-                Folder = folder,
-                FolderName = Path.GetFileName(folder),
-            };
-
-            if (!Text(root, "id", out built.Id, out reason)) return false;
-            if (!LocalizedName(root, out built.Names, out reason)) return false;
-            built.Name = built.Names[0];
-            if (!PackJackets(root, folder, out built.JacketPaths, out reason)) return false;
-
-            pack = built;
             return true;
         }
 

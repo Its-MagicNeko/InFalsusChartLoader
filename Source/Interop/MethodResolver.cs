@@ -1,19 +1,25 @@
 using System;
-using System.Reflection;
+using System.Collections.Generic;
 
 namespace InFalsusChartLoader
 {
     /// <summary>Finds the native entry point of an IL2CPP method.</summary>
-    /// <remarks>Every route resolves by name; a miss leaves the caller without a hook.</remarks>
     internal static unsafe class MethodResolver
     {
-        private const BindingFlags AnyMethod =
-            BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance;
+        private static readonly Dictionary<(string, string, int), IntPtr> MethodInfoCache =
+            new Dictionary<(string, string, int), IntPtr>();
+
+        /// <summary><c>MethodInfo</c> on a class, or zero.</summary>
+        internal static IntPtr MethodOn(IntPtr klass, string methodName, int parameters = -1) =>
+            klass == IntPtr.Zero
+                ? IntPtr.Zero
+                : Il2CppInterop.Runtime.IL2CPP.il2cpp_class_get_method_from_name(klass, methodName, parameters);
 
         /// <summary>A method's native address by name, or zero.</summary>
         internal static IntPtr ByName(string typeName, string methodName)
         {
-            IntPtr p = ViaMethodInfo(typeName, methodName);
+            IntPtr info = MethodInfoOf(typeName, methodName);
+            IntPtr p = info == IntPtr.Zero ? IntPtr.Zero : *(IntPtr*)info;
             if (p != IntPtr.Zero)
             {
                 Diagnostics.Info($"{typeName}.{methodName} -> 0x{p.ToInt64():X} (MethodInfo)");
@@ -25,87 +31,42 @@ namespace InFalsusChartLoader
         }
 
         /// <summary>The runtime's <c>MethodInfo</c> for a method, or zero.</summary>
-        internal static IntPtr MethodInfoOf(string typeName, string methodName) =>
-            MethodInfoOf(typeName, methodName, -1);
-
-        /// <summary>The runtime's <c>MethodInfo</c> for a method with a given parameter count.</summary>
-        internal static IntPtr MethodInfoOf(string typeName, string methodName, int parameters)
+        internal static IntPtr MethodInfoOf(string typeName, string methodName, int parameters = -1)
         {
-            try
-            {
-                if (!InteropTypeIndex.Resolve(typeName, out Type type)) return IntPtr.Zero;
+            var key = (typeName, methodName, parameters);
+            if (MethodInfoCache.TryGetValue(key, out IntPtr cached)) return cached;
 
-                foreach (MethodInfo mi in type.GetMethods(AnyMethod | BindingFlags.DeclaredOnly))
-                {
-                    if (mi.Name != methodName) continue;
-                    if (parameters >= 0 && mi.GetParameters().Length != parameters) continue;
+            IntPtr klass = FieldResolver.ClassPointer(typeName);
+            if (klass == IntPtr.Zero) return IntPtr.Zero;
 
-                    FieldInfo f = Il2CppInterop.Common.Il2CppInteropUtils
-                        .GetIl2CppMethodInfoPointerFieldForGeneratedMethod(mi);
-                    if (f == null) continue;
-
-                    IntPtr info = (IntPtr)f.GetValue(null);
-                    if (info != IntPtr.Zero) return info;
-                }
-            }
-            catch (Exception e)
-            {
-                Diagnostics.Warn($"MethodInfo lookup for {typeName}.{methodName} failed: " +
-                                 Diagnostics.Describe(e));
-            }
-            return IntPtr.Zero;
-        }
-
-        private static IntPtr ViaMethodInfo(string typeName, string methodName)
-        {
-            IntPtr info = MethodInfoOf(typeName, methodName);
-            if (info == IntPtr.Zero) return IntPtr.Zero;
-
-            return *(IntPtr*)info;
+            Il2CppInterop.Runtime.IL2CPP.il2cpp_runtime_class_init(klass);
+            IntPtr info = Il2CppInterop.Runtime.IL2CPP.il2cpp_class_get_method_from_name(klass, methodName, parameters);
+            if (info != IntPtr.Zero) MethodInfoCache[key] = info;
+            return info;
         }
 
         /// <summary>A method's native address, reached through the runtime.</summary>
         internal static IntPtr ByRuntime(string typeName, string methodName)
         {
-            IntPtr klass = ClassOf(typeName);
+            IntPtr klass = FieldResolver.ClassPointer(typeName);
             if (klass == IntPtr.Zero) return IntPtr.Zero;
 
             try
             {
-                Il2CppInterop.Runtime.IL2CPP.il2cpp_runtime_class_init(klass);
-
-                IntPtr iter = IntPtr.Zero;
-                IntPtr method;
-                IntPtr found = IntPtr.Zero;
-
-                IntPtr matched = IntPtr.Zero;
-
-                while ((method = Il2CppInterop.Runtime.IL2CPP.il2cpp_class_get_methods(klass, ref iter)) != IntPtr.Zero)
-                {
-                    string name = Il2CppInterop.Runtime.IL2CPP.il2cpp_method_get_name_(method);
-                    if (name != methodName) continue;
-
-                    IntPtr code = *(IntPtr*)method;
-
-#if DEBUG
-                    Diagnostics.Info($"  {typeName}.{name}: code=0x{code.ToInt64():X} " +
-                                     $"generic={Il2CppInterop.Runtime.IL2CPP.il2cpp_method_is_generic(method)} " +
-                                     $"inflated={Il2CppInterop.Runtime.IL2CPP.il2cpp_method_is_inflated(method)} " +
-                                     $"params={(int)Il2CppInterop.Runtime.IL2CPP.il2cpp_method_get_param_count(method)} " +
-                                     $"words={JacketFactory.Words(method, 4)}");
-#endif
-
-                    if (code != IntPtr.Zero && found == IntPtr.Zero)
-                    {
-                        found = code;
-                        matched = method;
-                    }
-                }
+                IntPtr matched = MethodInfoOf(typeName, methodName);
+                IntPtr found = matched != IntPtr.Zero ? *(IntPtr*)matched : IntPtr.Zero;
 
                 if (found != IntPtr.Zero)
                 {
+#if DEBUG
+                    Diagnostics.Info($"  {typeName}.{methodName}: code=0x{found.ToInt64():X} " +
+                                     $"generic={Il2CppInterop.Runtime.IL2CPP.il2cpp_method_is_generic(matched)} " +
+                                     $"inflated={Il2CppInterop.Runtime.IL2CPP.il2cpp_method_is_inflated(matched)} " +
+                                     $"params={(int)Il2CppInterop.Runtime.IL2CPP.il2cpp_method_get_param_count(matched)} " +
+                                     $"words={JacketFactory.Words(matched, 4)}");
+#endif
                     if (Il2CppInterop.Runtime.IL2CPP.il2cpp_method_is_generic(matched) &&
-                        Il2CppInterop.Runtime.IL2CPP.il2cpp_method_is_inflated(matched) == false)
+                        !Il2CppInterop.Runtime.IL2CPP.il2cpp_method_is_inflated(matched))
                     {
                         IntPtr inflated = Inflated(klass, matched, typeName, methodName);
                         if (inflated == IntPtr.Zero)
@@ -228,11 +189,8 @@ namespace InFalsusChartLoader
         }
 
         /// <summary>A method's <c>MethodInfo</c>, reached through the runtime.</summary>
-        internal static IntPtr MethodInfoByRuntime(string typeName, string methodName)
-        {
-            IntPtr klass = ClassOf(typeName);
-            return klass == IntPtr.Zero ? IntPtr.Zero : MethodInfoIn(klass, typeName, methodName);
-        }
+        internal static IntPtr MethodInfoByRuntime(string typeName, string methodName) =>
+            MethodInfoOf(typeName, methodName);
 
         /// <summary>A method's <c>MethodInfo</c> for a type reached by image and namespace.</summary>
         internal static IntPtr MethodInfoByRuntimeInImage(string image, string namespaze, string typeName,
@@ -245,43 +203,11 @@ namespace InFalsusChartLoader
                 return IntPtr.Zero;
             }
 
-            return MethodInfoIn(klass, namespaze + "." + typeName, methodName);
-        }
-
-        private static IntPtr MethodInfoIn(IntPtr klass, string typeName, string methodName)
-        {
-            try
-            {
-                Il2CppInterop.Runtime.IL2CPP.il2cpp_runtime_class_init(klass);
-
-                IntPtr iter = IntPtr.Zero;
-                IntPtr method;
-                while ((method = Il2CppInterop.Runtime.IL2CPP.il2cpp_class_get_methods(klass, ref iter)) != IntPtr.Zero)
-                {
-                    if (Il2CppInterop.Runtime.IL2CPP.il2cpp_method_get_name_(method) != methodName) continue;
-
-                    Diagnostics.Info($"{typeName}.{methodName} -> MethodInfo at 0x{method.ToInt64():X} (runtime walk)");
-                    return method;
-                }
-
-                Diagnostics.Warn($"the runtime walk of {typeName} found no method named {methodName}");
-            }
-            catch (Exception e)
-            {
-                Diagnostics.Warn($"the runtime walk for {typeName}.{methodName} failed: {Diagnostics.Describe(e)}");
-            }
-
-            return IntPtr.Zero;
-        }
-
-        /// <summary>A class pointer from the generated types.</summary>
-        private static IntPtr ClassOf(string typeName)
-        {
-            IntPtr klass = FieldResolver.ClassPointer(typeName);
-            if (klass == IntPtr.Zero)
-                Diagnostics.Warn($"{typeName} could not be found in the generated types");
-
-            return klass;
+            Il2CppInterop.Runtime.IL2CPP.il2cpp_runtime_class_init(klass);
+            IntPtr method = Il2CppInterop.Runtime.IL2CPP.il2cpp_class_get_method_from_name(klass, methodName, -1);
+            if (method == IntPtr.Zero)
+                Diagnostics.Warn($"the runtime walk of {namespaze}.{typeName} found no method named {methodName}");
+            return method;
         }
     }
 }

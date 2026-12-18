@@ -61,70 +61,33 @@ namespace InFalsusChartLoader
                     return false;
                 }
 
-                byte[] readPrologue = Prologue(readCode);
-                _readResult = new NativeHook<ReadResultFn>
-                {
-                    Target = readCode,
-                    Detour = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, byte, IntPtr, IntPtr, byte>)
-                        &ReadResultDetour,
-                };
-                _readResult.Attach();
-                _readResultTramp = _readResult.Trampoline;
-                Diagnostics.Info("GameResultsV4.TryGetResult(song) hooked");
-
-                byte[] readFullPrologue = Prologue(readFullCode);
-                _readResultFull = new NativeHook<ReadResultFullFn>
-                {
-                    Target = readFullCode,
-                    Detour = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, byte, IntPtr, IntPtr, IntPtr,
-                        IntPtr, IntPtr, IntPtr, IntPtr, IntPtr, IntPtr, byte>)&ReadResultFullDetour,
-                };
-                _readResultFull.Attach();
-                _readResultFullTramp = _readResultFull.Trampoline;
-                Diagnostics.Info("GameResultsV4.TryGetResult(song, full) hooked");
-
-                byte[] updatePrologue = Prologue(updateCode);
-                _updateResult = new NativeHook<UpdateResultFn>
-                {
-                    Target = updateCode,
-                    Detour = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, IntPtr, IntPtr, int>)
-                        &UpdateResultDetour,
-                };
-                _updateResult.Attach();
-                _updateResultTramp = _updateResult.Trampoline;
-                Diagnostics.Info("GameResultsV4.TryUpdate hooked");
+                bool ok = Attach(Hook.ResultRead, readCode,
+                                 (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, byte, IntPtr, IntPtr, byte>)&ReadResultDetour,
+                                 out _readResult, out _readResultTramp)
+                        & Attach(Hook.ResultReadFull, readFullCode,
+                                 (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, byte, IntPtr, IntPtr, IntPtr,
+                                     IntPtr, IntPtr, IntPtr, IntPtr, IntPtr, IntPtr, byte>)&ReadResultFullDetour,
+                                 out _readResultFull, out _readResultFullTramp)
+                        & Attach(Hook.ResultUpdate, updateCode,
+                                 (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, IntPtr, IntPtr, int>)&UpdateResultDetour,
+                                 out _updateResult, out _updateResultTramp);
 
                 IntPtr encounterClass = FieldResolver.ClassPointer("EncounterResults");
 
                 IntPtr encounter = CustomResults.MethodOn(encounterClass, "UpdateEncounterResult", 1);
                 IntPtr encounterCode = encounter == IntPtr.Zero ? IntPtr.Zero : *(IntPtr*)encounter;
-                bool encounterOk = false;
 
                 if (encounterCode == IntPtr.Zero)
                 {
                     Diagnostics.Error("EncounterResults.UpdateEncounterResult could not be found in this " +
                                       "build; a custom song's encounter result will be written into the " +
                                       "game's own save");
-                }
-                else
-                {
-                    byte[] encounterPrologue = Prologue(encounterCode);
-                    _updateEncounter = new NativeHook<UpdateEncounterFn>
-                    {
-                        Target = encounterCode,
-                        Detour = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, byte>)
-                            &UpdateEncounterDetour,
-                    };
-                    _updateEncounter.Attach();
-                    _updateEncounterTramp = _updateEncounter.Trampoline;
-                    Diagnostics.Info("EncounterResults.UpdateEncounterResult hooked");
-                    encounterOk = Landed(Hook.EncounterResult, encounterCode, encounterPrologue);
+                    return false;
                 }
 
-                return Landed(Hook.ResultRead, readCode, readPrologue)
-                     & Landed(Hook.ResultReadFull, readFullCode, readFullPrologue)
-                     & Landed(Hook.ResultUpdate, updateCode, updatePrologue)
-                     & encounterOk;
+                return ok & Attach(Hook.EncounterResult, encounterCode,
+                                   (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, byte>)&UpdateEncounterDetour,
+                                   out _updateEncounter, out _updateEncounterTramp);
             }
             catch (Exception e)
             {
@@ -135,21 +98,10 @@ namespace InFalsusChartLoader
 
         private static void DetachCustomResults()
         {
-            _updateEncounter?.Detach();
-            _updateEncounter = null;
-            _updateEncounterTramp = null;
-
-            _updateResult?.Detach();
-            _updateResult = null;
-            _updateResultTramp = null;
-
-            _readResultFull?.Detach();
-            _readResultFull = null;
-            _readResultFullTramp = null;
-
-            _readResult?.Detach();
-            _readResult = null;
-            _readResultTramp = null;
+            Detach(ref _updateEncounter, ref _updateEncounterTramp);
+            Detach(ref _updateResult, ref _updateResultTramp);
+            Detach(ref _readResultFull, ref _readResultFullTramp);
+            Detach(ref _readResult, ref _readResultTramp);
         }
 
         /// <summary>Answers a song's record from the mod's table when the song is ours.</summary>

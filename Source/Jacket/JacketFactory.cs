@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Threading.Tasks;
 
 namespace InFalsusChartLoader
 {
@@ -20,10 +21,31 @@ namespace InFalsusChartLoader
         private static IntPtr _materialClass;
         private static IntPtr _shaderClass;
         private static IntPtr _color32Class;
+        private static IntPtr _renderTextureClass;
+        private static IntPtr _graphicsClass;
+
+        private static IntPtr _objectDestroy;
+        private static IntPtr _texSetPixels32;
+        private static IntPtr _texApply;
+        private static IntPtr _texGetWidth;
+        private static IntPtr _texReadPixels;
+        private static IntPtr _texGetPixels32;
+        private static IntPtr _matSetMainTexture;
+        private static IntPtr _matGetMainTexture;
+        private static IntPtr _matCtorShader;
+        private static IntPtr _matCtorCopy;
+        private static IntPtr _rtGetActive;
+        private static IntPtr _rtSetActive;
+        private static IntPtr _rtCtor;
+        private static IntPtr _graphicsBlit;
+        private static IntPtr _cachedShader;
+
+        private static readonly Dictionary<(IntPtr, int, int), byte[]> AlphaMasks =
+            new Dictionary<(IntPtr, int, int), byte[]>();
 
         private static bool _resolved;
 
-        /// <summary>Finds the four types a jacket is built from.</summary>
+        /// <summary>Finds the Unity types and methods jackets need.</summary>
         private static bool Resolve()
         {
             if (_resolved) return true;
@@ -32,6 +54,29 @@ namespace InFalsusChartLoader
             _materialClass = Require("Material");
             _shaderClass = Require("Shader");
             _color32Class = Require("Color32");
+            IntPtr objectClass = Il2CppInterop.Runtime.IL2CPP.GetIl2CppClass(Assembly, Namespace, "Object");
+            if (objectClass != IntPtr.Zero)
+            {
+                Il2CppInterop.Runtime.IL2CPP.il2cpp_runtime_class_init(objectClass);
+                _objectDestroy = Entry(objectClass, "Destroy", 1);
+            }
+
+            if (_textureClass != IntPtr.Zero)
+            {
+                _texSetPixels32 = Entry(_textureClass, "SetPixels32", 1);
+                _texApply = Entry(_textureClass, "Apply", 2);
+                _texGetWidth = Entry(_textureClass, "get_width", 0);
+                _texReadPixels = Entry(_textureClass, "ReadPixels", 4);
+                _texGetPixels32 = Entry(_textureClass, "GetPixels32", 0);
+            }
+
+            if (_materialClass != IntPtr.Zero)
+            {
+                _matSetMainTexture = Entry(_materialClass, "set_mainTexture", 1);
+                _matGetMainTexture = Entry(_materialClass, "get_mainTexture", 0);
+                _matCtorShader = Entry(_materialClass, ".ctor", 1);
+                _matCtorCopy = ConstructorBySignature("Material", MaterialCopyWanted);
+            }
 
             _resolved = _textureClass != IntPtr.Zero && _materialClass != IntPtr.Zero &&
                         _shaderClass != IntPtr.Zero && _color32Class != IntPtr.Zero;
@@ -41,6 +86,40 @@ namespace InFalsusChartLoader
 #endif
 
             return _resolved;
+        }
+
+        /// <summary>Resolves methods for pack masks.</summary>
+        private static bool ResolveMaskMethods(out string reason)
+        {
+            reason = null;
+            if (_rtCtor != IntPtr.Zero) return true;
+
+            if (_renderTextureClass == IntPtr.Zero) _renderTextureClass = Require("RenderTexture");
+            if (_graphicsClass == IntPtr.Zero) _graphicsClass = Require("Graphics");
+            if (_renderTextureClass == IntPtr.Zero || _graphicsClass == IntPtr.Zero) return false;
+
+            IntPtr rtGetActive = Entry(_renderTextureClass, "get_active", 0);
+            IntPtr rtSetActive = Entry(_renderTextureClass, "set_active", 1);
+            IntPtr rtCtor = Entry(_renderTextureClass, ".ctor", 3);
+            IntPtr graphicsBlit = Entry(_graphicsClass, "Blit", 4);
+
+            if (rtGetActive == IntPtr.Zero || rtSetActive == IntPtr.Zero || graphicsBlit == IntPtr.Zero ||
+                _texReadPixels == IntPtr.Zero || _texGetPixels32 == IntPtr.Zero)
+            {
+                reason = "the pack picture's alpha readback methods could not be found";
+                return false;
+            }
+            if (rtCtor == IntPtr.Zero)
+            {
+                reason = "the alpha render target constructor could not be found";
+                return false;
+            }
+
+            _rtGetActive = rtGetActive;
+            _rtSetActive = rtSetActive;
+            _rtCtor = rtCtor;
+            _graphicsBlit = graphicsBlit;
+            return true;
         }
 
         /// <summary>Where the Unity types live.</summary>
@@ -95,11 +174,10 @@ namespace InFalsusChartLoader
             return material;
         }
 
-        /// <summary>Destroys a material this factory built, and the texture it owns; answers whether it did.</summary>
+        /// <summary>Destroys a custom material and its texture.</summary>
         internal static bool Release(IntPtr material)
         {
             if (material == IntPtr.Zero) return false;
-            if (!Released.Add(material)) return false;
 
             IntPtr texture = MainTexture(material, out _);
             Destroy(material);
@@ -119,26 +197,18 @@ namespace InFalsusChartLoader
             if (texture != IntPtr.Zero) Destroy(texture);
         }
 
-        private static readonly HashSet<IntPtr> Released = new HashSet<IntPtr>();
-
         /// <summary>Destroys one Unity object.</summary>
         private static void Destroy(IntPtr instance)
         {
+            if (_objectDestroy == IntPtr.Zero) return;
+
             try
             {
-                IntPtr klass = Il2CppInterop.Runtime.IL2CPP.GetIl2CppClass(Assembly, Namespace, "Object");
-                if (klass == IntPtr.Zero) return;
-
-                Il2CppInterop.Runtime.IL2CPP.il2cpp_runtime_class_init(klass);
-
-                IntPtr method = Il2CppInterop.Runtime.IL2CPP.il2cpp_class_get_method_from_name(klass, "Destroy", 1);
-                if (method == IntPtr.Zero) return;
-
                 IntPtr* args = stackalloc IntPtr[1];
                 args[0] = instance;
 
                 IntPtr raised = IntPtr.Zero;
-                Il2CppInterop.Runtime.IL2CPP.il2cpp_runtime_invoke(method, IntPtr.Zero, (void**)args, ref raised);
+                Il2CppInterop.Runtime.IL2CPP.il2cpp_runtime_invoke(_objectDestroy, IntPtr.Zero, (void**)args, ref raised);
                 if (raised != IntPtr.Zero)
                     Diagnostics.Warn($"an old picture could not be destroyed: {Raised.Text(raised)}");
             }
@@ -152,6 +222,72 @@ namespace InFalsusChartLoader
         private static readonly Dictionary<string, IntPtr> Built =
             new Dictionary<string, IntPtr>(StringComparer.Ordinal);
 
+        /// <summary>Pre-decoded PNGs for the current load.</summary>
+        private static readonly Dictionary<string, (Png.Image Image, string Reason)> Decoded =
+            new Dictionary<string, (Png.Image, string)>(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>Pre-decodes PNG files.</summary>
+        internal static void Predecode(ICollection<string> paths)
+        {
+            var todo = new List<string>(paths.Count);
+            foreach (string path in paths)
+                if (!string.IsNullOrEmpty(path) && !Decoded.ContainsKey(path))
+                    todo.Add(path);
+
+            if (todo.Count == 0) return;
+
+            var results = new (Png.Image Image, string Reason)[todo.Count];
+            Parallel.For(0, todo.Count, ModCore.ParallelOptions, i =>
+            {
+                Png.Image image = ReadPng(todo[i], out string reason);
+                results[i] = (image, reason);
+            });
+
+            for (int i = 0; i < todo.Count; i++)
+                Decoded[todo[i]] = results[i];
+        }
+
+        /// <summary>Decoded PNG for a path.</summary>
+        internal static Png.Image DecodePng(string path, out string reason)
+        {
+            if (path != null && Decoded.TryGetValue(path, out (Png.Image Image, string Reason) cached))
+            {
+                reason = cached.Reason;
+                return cached.Image;
+            }
+
+            reason = null;
+            return null;
+        }
+
+        /// <summary>Clears pre-decoded PNGs.</summary>
+        internal static void ClearDecoded() => Decoded.Clear();
+
+        /// <summary>Whether a picture is already built.</summary>
+        internal static bool HasBuilt(string pngPath, string what) =>
+            Built.ContainsKey(what + "\n" + pngPath);
+
+        private static Png.Image ReadPng(string path, out string reason)
+        {
+            byte[] bytes;
+            try
+            {
+                bytes = File.ReadAllBytes(path);
+            }
+            catch (Exception e)
+            {
+#if DEBUG
+                reason = $"{Path.GetFileName(path)} could not be read: {Diagnostics.Describe(e)}";
+#else
+                reason = null;
+                _ = e;
+#endif
+                return null;
+            }
+
+            return Png.Decode(bytes, out reason);
+        }
+
         private static IntPtr BuildUncached(string pngPath, string what, out string reason)
         {
             reason = null;
@@ -164,52 +300,17 @@ namespace InFalsusChartLoader
                 return IntPtr.Zero;
             }
 
-            IntPtr texture = BuildTexture(pngPath, out reason);
-            if (texture == IntPtr.Zero) return IntPtr.Zero;
-
-            IntPtr material = BuildMaterial(texture, out reason);
-            if (material == IntPtr.Zero) return IntPtr.Zero;
-
-            Diagnostics.Info($"{what} '{Path.GetFileName(pngPath)}' ready");
-            return material;
-        }
-
-        /// <summary>Builds a texture from a PNG without building a material around it.</summary>
-        internal static IntPtr BuildTexture(string pngPath, out string reason)
-        {
-            reason = null;
-
-            if (!Resolve())
-            {
-#if DEBUG
-                reason = "the game's texture types could not be found";
-#endif
-                return IntPtr.Zero;
-            }
-
-            byte[] bytes;
-            try
-            {
-                bytes = File.ReadAllBytes(pngPath);
-            }
-            catch (Exception e)
-            {
-#if DEBUG
-                reason = $"{Path.GetFileName(pngPath)} could not be read: {Diagnostics.Describe(e)}";
-#else
-                _ = e;
-#endif
-                return IntPtr.Zero;
-            }
-
-            Png.Image image = Png.Decode(bytes, out reason);
+            Png.Image image = DecodePng(pngPath, out reason);
             if (image == null) return IntPtr.Zero;
 
             IntPtr texture = BuildTexture(image, out reason);
             if (texture == IntPtr.Zero) return IntPtr.Zero;
 
-            Diagnostics.Info($"texture '{Path.GetFileName(pngPath)}': {image.Width}x{image.Height}");
-            return texture;
+            IntPtr material = BuildMaterial(texture, out reason);
+            if (material == IntPtr.Zero) return IntPtr.Zero;
+
+            Diagnostics.Info($"{what} '{Path.GetFileName(pngPath)}' ready ({image.Width}x{image.Height})");
+            return material;
         }
 
         /// <summary>A material showing a texture this mod did not decode.</summary>
@@ -229,37 +330,11 @@ namespace InFalsusChartLoader
             return material;
         }
 
-        /// <summary>A <c>Texture2D</c> holding the decoded pixels.</summary>
-        private static IntPtr BuildTexture(Png.Image image, out string reason)
+        /// <summary>Allocates a <c>Texture2D</c>.</summary>
+        private static IntPtr CreateEmptyTexture(int width, int height, out string reason)
         {
             reason = null;
 
-            int pixels = image.Width * image.Height;
-
-            Diagnostics.Info("jacket step: allocating the Color32 array");
-            IntPtr colors = Il2CppInterop.Runtime.IL2CPP.il2cpp_array_new(_color32Class, (ulong)pixels);
-            if (colors == IntPtr.Zero)
-            {
-#if DEBUG
-                reason = "the jacket's pixel array could not be allocated";
-#endif
-                return IntPtr.Zero;
-            }
-
-            byte* destination = (byte*)(colors + Offsets.Runtime.ArrayDataOffset);
-            long rowBytes = (long)image.Width * Color32Size;
-
-            fixed (byte* source = image.AsColor32)
-            {
-                for (int y = 0; y < image.Height; y++)
-                {
-                    Buffer.MemoryCopy(source + (image.Height - 1 - y) * rowBytes,
-                                      destination + (long)y * rowBytes,
-                                      rowBytes, rowBytes);
-                }
-            }
-
-            Diagnostics.Info("jacket step: creating the texture object");
             IntPtr texture = Il2CppInterop.Runtime.IL2CPP.il2cpp_object_new(_textureClass);
             if (texture == IntPtr.Zero)
             {
@@ -269,7 +344,6 @@ namespace InFalsusChartLoader
                 return IntPtr.Zero;
             }
 
-            Diagnostics.Info("jacket step: looking up Texture2D..ctor(int,int,TextureFormat,bool,bool)");
             IntPtr constructor = ConstructorBySignature("Texture2D", ConstructorWanted);
             if (constructor == IntPtr.Zero)
             {
@@ -288,17 +362,12 @@ namespace InFalsusChartLoader
                 return IntPtr.Zero;
             }
 
-            Diagnostics.Info($"jacket step: calling Texture2D..ctor with format {format}");
-
-            int width = image.Width;
-            int height = image.Height;
-            int textureFormat = format;
-            byte mipChain = 0;
-            byte linear = 0;
+            int w = width, h = height, textureFormat = format;
+            byte mipChain = 0, linear = 0;
 
             IntPtr* ctorArgs = stackalloc IntPtr[5];
-            ctorArgs[0] = (IntPtr)(&width);
-            ctorArgs[1] = (IntPtr)(&height);
+            ctorArgs[0] = (IntPtr)(&w);
+            ctorArgs[1] = (IntPtr)(&h);
             ctorArgs[2] = (IntPtr)(&textureFormat);
             ctorArgs[3] = (IntPtr)(&mipChain);
             ctorArgs[4] = (IntPtr)(&linear);
@@ -313,42 +382,83 @@ namespace InFalsusChartLoader
             }
 
             int built = WidthOf(texture);
-            if (built != image.Width)
+            if (built != width)
             {
 #if DEBUG
                 reason = $"Texture2D's constructor returned but the texture reports {built} pixels " +
-                         $"wide instead of {image.Width}";
+                         $"wide instead of {width}";
 #endif
                 return IntPtr.Zero;
             }
 
-            Diagnostics.Info("jacket step: looking up SetPixels32(Color32[])");
-            IntPtr setPixels = Entry(_textureClass, "SetPixels32", 1);
-            if (setPixels == IntPtr.Zero)
+            return texture;
+        }
+
+        /// <summary>Builds a <c>Texture2D</c> from decoded pixels.</summary>
+        private static IntPtr BuildTexture(Png.Image image, out string reason)
+        {
+            IntPtr texture = CreateEmptyTexture(image.Width, image.Height, out reason);
+            if (texture == IntPtr.Zero) return IntPtr.Zero;
+
+            int pixels = image.Width * image.Height;
+            IntPtr colors = Il2CppInterop.Runtime.IL2CPP.il2cpp_array_new(_color32Class, (ulong)pixels);
+            if (colors == IntPtr.Zero)
+            {
+#if DEBUG
+                reason = "the jacket's pixel array could not be allocated";
+#endif
+                ReleaseTexture(texture);
+                return IntPtr.Zero;
+            }
+
+            byte* destination = (byte*)(colors + Offsets.Runtime.ArrayDataOffset);
+            long rowBytes = (long)image.Width * Color32Size;
+
+            fixed (byte* source = image.AsColor32)
+            {
+                for (int y = 0; y < image.Height; y++)
+                {
+                    Buffer.MemoryCopy(source + (image.Height - 1 - y) * rowBytes,
+                                      destination + (long)y * rowBytes,
+                                      rowBytes, rowBytes);
+                }
+            }
+
+            if (_texSetPixels32 == IntPtr.Zero)
             {
 #if DEBUG
                 reason = "Texture2D.SetPixels32 could not be found";
 #endif
+                ReleaseTexture(texture);
                 return IntPtr.Zero;
             }
 
-            Diagnostics.Info("jacket step: calling SetPixels32");
             IntPtr* pixelsArgs = stackalloc IntPtr[1];
             pixelsArgs[0] = colors;
-            if (!Invoke(setPixels, texture, pixelsArgs, 1, out reason)) return IntPtr.Zero;
+            if (!Invoke(_texSetPixels32, texture, pixelsArgs, 1, out reason))
+            {
+                ReleaseTexture(texture);
+                return IntPtr.Zero;
+            }
 
-            Diagnostics.Info("jacket step: looking up Apply()");
-            IntPtr apply = Entry(_textureClass, "Apply", 0);
-            if (apply == IntPtr.Zero)
+            if (_texApply == IntPtr.Zero)
             {
 #if DEBUG
                 reason = "Texture2D.Apply could not be found";
 #endif
+                ReleaseTexture(texture);
                 return IntPtr.Zero;
             }
 
-            Diagnostics.Info("jacket step: calling Apply");
-            if (!Invoke(apply, texture, null, 0, out reason)) return IntPtr.Zero;
+            byte updateMipmaps = 0, makeNoLongerReadable = 1;
+            IntPtr* applyArgs = stackalloc IntPtr[2];
+            applyArgs[0] = (IntPtr)(&updateMipmaps);
+            applyArgs[1] = (IntPtr)(&makeNoLongerReadable);
+            if (!Invoke(_texApply, texture, applyArgs, 2, out reason))
+            {
+                ReleaseTexture(texture);
+                return IntPtr.Zero;
+            }
 
             return texture;
         }
@@ -358,32 +468,9 @@ namespace InFalsusChartLoader
         {
             reason = null;
 
-            IntPtr shader = IntPtr.Zero;
-            IntPtr find = Entry(_shaderClass, "Find", 1);
-            IntPtr* findArgs = stackalloc IntPtr[1];
-
-            if (find != IntPtr.Zero)
-            {
-                foreach (string name in ShaderNames)
-                {
-                    findArgs[0] = Il2CppInterop.Runtime.IL2CPP.ManagedStringToIl2Cpp(name);
-                    if (findArgs[0] == IntPtr.Zero) continue;
-
-                    IntPtr raised = IntPtr.Zero;
-                    IntPtr found = Il2CppInterop.Runtime.IL2CPP.il2cpp_runtime_invoke(
-                        find, IntPtr.Zero, (void**)findArgs, ref raised);
-
-                    if (raised == IntPtr.Zero && found != IntPtr.Zero && Memory.LooksLikeObject(found))
-                    {
-                        shader = found;
-                        break;
-                    }
-                }
-            }
-
+            IntPtr shader = ResolveShader();
             if (shader == IntPtr.Zero) Diagnostics.Warn("no shader could be found for the jacket material");
 
-            Diagnostics.Info("jacket step: creating the material object");
             IntPtr material = Il2CppInterop.Runtime.IL2CPP.il2cpp_object_new(_materialClass);
             if (material == IntPtr.Zero)
             {
@@ -393,9 +480,7 @@ namespace InFalsusChartLoader
                 return IntPtr.Zero;
             }
 
-            Diagnostics.Info("jacket step: looking up Material..ctor(Shader)");
-            IntPtr constructor = Entry(_materialClass, ".ctor", 1);
-            if (constructor == IntPtr.Zero)
+            if (_matCtorShader == IntPtr.Zero)
             {
 #if DEBUG
                 reason = "Material's constructor could not be found";
@@ -403,10 +488,9 @@ namespace InFalsusChartLoader
                 return IntPtr.Zero;
             }
 
-            Diagnostics.Info("jacket step: calling Material..ctor");
             IntPtr* ctorArgs = stackalloc IntPtr[1];
             ctorArgs[0] = shader;
-            if (!Invoke(constructor, material, ctorArgs, 1, out reason)) return IntPtr.Zero;
+            if (!Invoke(_matCtorShader, material, ctorArgs, 1, out reason)) return IntPtr.Zero;
 
             if (IsKnownToHaveNoNativeObject(material))
             {
@@ -416,9 +500,7 @@ namespace InFalsusChartLoader
                 return IntPtr.Zero;
             }
 
-            Diagnostics.Info("jacket step: looking up set_mainTexture(Texture)");
-            IntPtr setTexture = Entry(_materialClass, "set_mainTexture", 1);
-            if (setTexture == IntPtr.Zero)
+            if (_matSetMainTexture == IntPtr.Zero)
             {
 #if DEBUG
                 reason = "Material.set_mainTexture could not be found";
@@ -426,12 +508,36 @@ namespace InFalsusChartLoader
                 return IntPtr.Zero;
             }
 
-            Diagnostics.Info("jacket step: calling set_mainTexture");
             IntPtr* textureArgs = stackalloc IntPtr[1];
             textureArgs[0] = texture;
-            if (!Invoke(setTexture, material, textureArgs, 1, out reason)) return IntPtr.Zero;
+            if (!Invoke(_matSetMainTexture, material, textureArgs, 1, out reason)) return IntPtr.Zero;
 
             return material;
+        }
+
+        /// <summary>The shader used for custom jacket and background materials.</summary>
+        private static IntPtr ResolveShader()
+        {
+            if (IsAlive(_cachedShader)) return _cachedShader;
+
+            IntPtr find = Entry(_shaderClass, "Find", 1);
+            if (find == IntPtr.Zero) return IntPtr.Zero;
+
+            IntPtr* findArgs = stackalloc IntPtr[1];
+            foreach (string name in ShaderNames)
+            {
+                findArgs[0] = Il2CppInterop.Runtime.IL2CPP.ManagedStringToIl2Cpp(name);
+                if (findArgs[0] == IntPtr.Zero) continue;
+
+                IntPtr raised = IntPtr.Zero;
+                IntPtr found = Il2CppInterop.Runtime.IL2CPP.il2cpp_runtime_invoke(
+                    find, IntPtr.Zero, (void**)findArgs, ref raised);
+
+                if (raised == IntPtr.Zero && found != IntPtr.Zero && Memory.LooksLikeObject(found))
+                    return _cachedShader = found;
+            }
+
+            return IntPtr.Zero;
         }
 
         /// <summary>A clone of a material the game loaded.</summary>
@@ -458,8 +564,7 @@ namespace InFalsusChartLoader
                 return IntPtr.Zero;
             }
 
-            IntPtr constructor = ConstructorBySignature("Material", MaterialCopyWanted);
-            if (constructor == IntPtr.Zero)
+            if (_matCtorCopy == IntPtr.Zero)
             {
                 reason = "Material's copy constructor could not be found";
                 return IntPtr.Zero;
@@ -467,7 +572,7 @@ namespace InFalsusChartLoader
 
             IntPtr* args = stackalloc IntPtr[1];
             args[0] = source;
-            if (!Invoke(constructor, material, args, 1, out reason)) return IntPtr.Zero;
+            if (!Invoke(_matCtorCopy, material, args, 1, out reason)) return IntPtr.Zero;
 
             if (IsKnownToHaveNoNativeObject(material))
             {
@@ -486,15 +591,15 @@ namespace InFalsusChartLoader
         {
             reason = null;
 
-            IntPtr getter = Entry(_materialClass, "get_mainTexture", 0);
-            if (getter == IntPtr.Zero)
+            if (!Resolve() || _matGetMainTexture == IntPtr.Zero)
             {
                 reason = "Material.get_mainTexture could not be found";
                 return IntPtr.Zero;
             }
 
             IntPtr raised = IntPtr.Zero;
-            IntPtr texture = Il2CppInterop.Runtime.IL2CPP.il2cpp_runtime_invoke(getter, material, null, ref raised);
+            IntPtr texture = Il2CppInterop.Runtime.IL2CPP.il2cpp_runtime_invoke(
+                _matGetMainTexture, material, null, ref raised);
             if (raised != IntPtr.Zero || !Memory.LooksLikeObject(texture))
             {
                 reason = "the material's main texture could not be read";
@@ -515,8 +620,7 @@ namespace InFalsusChartLoader
                 return false;
             }
 
-            IntPtr setter = Entry(_materialClass, "set_mainTexture", 1);
-            if (setter == IntPtr.Zero)
+            if (_matSetMainTexture == IntPtr.Zero)
             {
                 reason = "Material.set_mainTexture could not be found";
                 return false;
@@ -524,57 +628,64 @@ namespace InFalsusChartLoader
 
             IntPtr* args = stackalloc IntPtr[1];
             args[0] = texture;
-            return Invoke(setter, material, args, 1, out reason);
+            return Invoke(_matSetMainTexture, material, args, 1, out reason);
         }
 
-        /// <summary>Builds a picture with the source slot's shape in its own alpha channel.</summary>
-        internal static IntPtr BuildMaskedTexture(string path, IntPtr source, out string reason)
+        /// <summary>Builds a masked pack texture.</summary>
+        internal static IntPtr BuildMaskedTexture(Png.Image image, IntPtr mask, out string reason)
         {
             reason = null;
             if (!Resolve()) { reason = "the game's texture types could not be found"; return IntPtr.Zero; }
-            IntPtr mask = MainTexture(source, out reason);
-            if (mask == IntPtr.Zero) return IntPtr.Zero;
+            if (image == null) return IntPtr.Zero;
+
+            byte[] alpha = ReadAlphaMask(mask, image.Width, image.Height, out reason);
+            if (alpha == null) return IntPtr.Zero;
+
+            var masked = new byte[image.Rgba.Length];
+            Buffer.BlockCopy(image.Rgba, 0, masked, 0, masked.Length);
+
+            int count = image.Width * image.Height;
+            fixed (byte* dst = masked)
+            fixed (byte* shape = alpha)
+            {
+                byte* a = dst + 3;
+                for (int i = 0; i < count; i++, a += 4)
+                    *a = (byte)((*a * shape[i] + 127) / 255);
+            }
+
+            return BuildTexture(new Png.Image { Width = image.Width, Height = image.Height, Rgba = masked }, out reason);
+        }
+
+        /// <summary>The alpha mask for one pack slot texture.</summary>
+        private static byte[] ReadAlphaMask(IntPtr mask, int width, int height, out string reason)
+        {
+            reason = null;
+            var key = (mask, width, height);
+            if (AlphaMasks.TryGetValue(key, out byte[] cached)) return cached;
+
+            if (!ResolveMaskMethods(out reason)) return null;
 
             IntPtr target = IntPtr.Zero;
             IntPtr readable = IntPtr.Zero;
             IntPtr previous = IntPtr.Zero;
             bool activeChanged = false;
             IntPtr* restore = stackalloc IntPtr[1];
-            IntPtr renderClass = Require("RenderTexture");
-            IntPtr graphicsClass = Require("Graphics");
-            if (renderClass == IntPtr.Zero || graphicsClass == IntPtr.Zero) return IntPtr.Zero;
-
-            IntPtr activeGet = Entry(renderClass, "get_active", 0);
-            IntPtr activeSet = Entry(renderClass, "set_active", 1);
-            IntPtr blit = Entry(graphicsClass, "Blit", 4);
-            IntPtr readPixels = Entry(_textureClass, "ReadPixels", 4);
-            IntPtr getPixels = Entry(_textureClass, "GetPixels32", 0);
-            if (activeGet == IntPtr.Zero || activeSet == IntPtr.Zero || blit == IntPtr.Zero ||
-                readPixels == IntPtr.Zero || getPixels == IntPtr.Zero)
-            {
-                reason = "the pack picture's alpha readback methods could not be found";
-                return IntPtr.Zero;
-            }
 
             try
             {
-                Png.Image image = Png.Decode(File.ReadAllBytes(path), out reason);
-                if (image == null) return IntPtr.Zero;
-
                 IntPtr raised = IntPtr.Zero;
-                previous = Il2CppInterop.Runtime.IL2CPP.il2cpp_runtime_invoke(activeGet, IntPtr.Zero, null, ref raised);
-                if (raised != IntPtr.Zero) { reason = Raised.Text(raised); return IntPtr.Zero; }
+                previous = Il2CppInterop.Runtime.IL2CPP.il2cpp_runtime_invoke(_rtGetActive, IntPtr.Zero, null, ref raised);
+                if (raised != IntPtr.Zero) { reason = Raised.Text(raised); return null; }
 
-                target = Il2CppInterop.Runtime.IL2CPP.il2cpp_object_new(renderClass);
-                if (target == IntPtr.Zero) { reason = "the alpha render target could not be allocated"; return IntPtr.Zero; }
-                int width = image.Width, height = image.Height, depth = 0;
+                target = Il2CppInterop.Runtime.IL2CPP.il2cpp_object_new(_renderTextureClass);
+                if (target == IntPtr.Zero) { reason = "the alpha render target could not be allocated"; return null; }
+
+                int w = width, h = height, depth = 0;
                 IntPtr* args = stackalloc IntPtr[4];
-                IntPtr constructor = Entry(renderClass, ".ctor", 3);
-                if (constructor == IntPtr.Zero) { reason = "the alpha render target constructor could not be found"; return IntPtr.Zero; }
-                args[0] = (IntPtr)(&width);
-                args[1] = (IntPtr)(&height);
+                args[0] = (IntPtr)(&w);
+                args[1] = (IntPtr)(&h);
                 args[2] = (IntPtr)(&depth);
-                if (!Invoke(constructor, target, args, 3, out reason)) return IntPtr.Zero;
+                if (!Invoke(_rtCtor, target, args, 3, out reason)) return null;
 
                 float* scale = stackalloc float[2];
                 scale[0] = scale[1] = 1f;
@@ -584,16 +695,13 @@ namespace InFalsusChartLoader
                 args[1] = target;
                 args[2] = (IntPtr)scale;
                 args[3] = (IntPtr)offset;
-                if (!Invoke(blit, IntPtr.Zero, args, 4, out reason)) return IntPtr.Zero;
+                if (!Invoke(_graphicsBlit, IntPtr.Zero, args, 4, out reason)) return null;
 
-                readable = BuildTexture(new Png.Image
-                {
-                    Width = width, Height = height, Rgba = new byte[image.Rgba.Length],
-                }, out reason);
-                if (readable == IntPtr.Zero) return IntPtr.Zero;
+                readable = CreateEmptyTexture(width, height, out reason);
+                if (readable == IntPtr.Zero) return null;
 
                 args[0] = target;
-                if (!Invoke(activeSet, IntPtr.Zero, args, 1, out reason)) return IntPtr.Zero;
+                if (!Invoke(_rtSetActive, IntPtr.Zero, args, 1, out reason)) return null;
                 activeChanged = true;
 
                 float* rect = stackalloc float[4];
@@ -605,32 +713,38 @@ namespace InFalsusChartLoader
                 args[0] = (IntPtr)rect;
                 args[1] = args[2] = (IntPtr)(&zero);
                 args[3] = (IntPtr)(&recalculate);
-                if (!Invoke(readPixels, readable, args, 4, out reason)) return IntPtr.Zero;
+                if (!Invoke(_texReadPixels, readable, args, 4, out reason)) return null;
 
                 raised = IntPtr.Zero;
-                IntPtr pixels = Il2CppInterop.Runtime.IL2CPP.il2cpp_runtime_invoke(getPixels, readable, null, ref raised);
+                IntPtr pixels = Il2CppInterop.Runtime.IL2CPP.il2cpp_runtime_invoke(_texGetPixels32, readable, null, ref raised);
+                int count = width * height;
                 if (raised != IntPtr.Zero || !Memory.LooksLikeObject(pixels) ||
-                    Memory.I32(pixels + Offsets.Runtime.ArrayLength) != width * height)
+                    Memory.I32(pixels + Offsets.Runtime.ArrayLength) != count)
                 {
                     reason = "the pack picture's alpha pixels could not be read";
-                    return IntPtr.Zero;
+                    return null;
                 }
 
+                var alpha = new byte[count];
                 byte* rgba = (byte*)(pixels + Offsets.Runtime.ArrayDataOffset);
-                for (int y = 0; y < height; y++)
-                    for (int x = 0; x < width; x++)
+                fixed (byte* dst = alpha)
+                {
+                    for (int y = 0; y < height; y++)
                     {
-                        int at = (y * width + x) * Color32Size + 3;
-                        int shape = ((height - 1 - y) * width + x) * Color32Size + 3;
-                        image.Rgba[at] = (byte)((image.Rgba[at] * rgba[shape] + 127) / 255);
+                        byte* srcRow = rgba + (long)(height - 1 - y) * width * Color32Size + 3;
+                        byte* dstRow = dst + (long)y * width;
+                        for (int x = 0; x < width; x++)
+                            dstRow[x] = srcRow[x * Color32Size];
                     }
+                }
 
-                return BuildTexture(image, out reason);
+                AlphaMasks[key] = alpha;
+                return alpha;
             }
             catch (Exception e)
             {
                 reason = "the pack picture's alpha could not be baked: " + Diagnostics.Describe(e);
-                return IntPtr.Zero;
+                return null;
             }
             finally
             {
@@ -638,7 +752,7 @@ namespace InFalsusChartLoader
                 {
                     restore[0] = previous;
                     IntPtr raised = IntPtr.Zero;
-                    Il2CppInterop.Runtime.IL2CPP.il2cpp_runtime_invoke(activeSet, IntPtr.Zero, (void**)restore, ref raised);
+                    Il2CppInterop.Runtime.IL2CPP.il2cpp_runtime_invoke(_rtSetActive, IntPtr.Zero, (void**)restore, ref raised);
                     if (raised != IntPtr.Zero)
                         Diagnostics.Error("the render target could not be restored: " + Raised.Text(raised));
                 }
@@ -947,15 +1061,14 @@ namespace InFalsusChartLoader
         /// <summary>How wide a <c>Texture2D</c> says it is, or -1.</summary>
         private static int WidthOf(IntPtr texture)
         {
-            IntPtr getter = Entry(_textureClass, "get_width", 0);
-            if (getter == IntPtr.Zero)
+            if (_texGetWidth == IntPtr.Zero)
             {
                 Diagnostics.Warn("Texture2D.get_width could not be found, so the built texture cannot be checked");
                 return -1;
             }
 
             IntPtr raised = IntPtr.Zero;
-            IntPtr boxed = Il2CppInterop.Runtime.IL2CPP.il2cpp_runtime_invoke(getter, texture, null, ref raised);
+            IntPtr boxed = Il2CppInterop.Runtime.IL2CPP.il2cpp_runtime_invoke(_texGetWidth, texture, null, ref raised);
             if (raised != IntPtr.Zero || boxed == IntPtr.Zero) return -1;
 
             return *(int*)(boxed + Offsets.Runtime.BoxedData);

@@ -23,27 +23,14 @@ namespace InFalsusChartLoader
                 return false;
             }
 
-            IntPtr target = *(IntPtr*)info;
-            byte[] prologue = Prologue(target);
-
-            _packListHook = new NativeHook<PackListFn>
-            {
-                Target = target,
-                Detour = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, void>)&PackListDetour,
-            };
-            _packListHook.Attach();
-            _packListTramp = _packListHook.Trampoline;
-            Diagnostics.Info("PackSelectScene.Awake hooked");
+            bool ok = Attach(Hook.PackList, *(IntPtr*)info,
+                             (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, void>)&PackListDetour,
+                             out _packListHook, out _packListTramp);
             PackScreenRebuild.Prepare(info);
-            return Landed(Hook.PackList, target, prologue);
+            return ok;
         }
 
-        private static void DetachPackList()
-        {
-            _packListHook?.Detach();
-            _packListHook = null;
-            _packListTramp = null;
-        }
+        private static void DetachPackList() => Detach(ref _packListHook, ref _packListTramp);
 
         [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
         private static void PackListDetour(IntPtr self, IntPtr methodInfo)

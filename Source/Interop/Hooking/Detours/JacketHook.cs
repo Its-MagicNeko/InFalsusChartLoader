@@ -45,17 +45,9 @@ namespace InFalsusChartLoader
             IntPtr reference = MethodResolver.ByName("SongData", "_apA");
             if (reference == IntPtr.Zero) return false;
 
-            byte[] referencePrologue = Prologue(reference);
-            _apa = new NativeHook<ApAFn>
-            {
-                Target = reference,
-                Detour = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, byte, IntPtr, IntPtr>)&ApADetour,
-            };
-            _apa.Attach();
-            _apaTramp = _apa.Trampoline;
-            Diagnostics.Info("SongData._apA hooked");
-
-            bool ok = Landed(Hook.JacketReference, reference, referencePrologue);
+            bool ok = Attach(Hook.JacketReference, reference,
+                             (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, byte, IntPtr, IntPtr>)&ApADetour,
+                             out _apa, out _apaTramp);
 
             IntPtr load = MethodResolver.ByRuntime("AddressableHandleAutoReleaser", "_MIA");
             if (load == IntPtr.Zero)
@@ -68,17 +60,9 @@ namespace InFalsusChartLoader
 #if DEBUG
                 Diagnostics.Info($"  the method's first words: {JacketFactory.Words(load, 4)}");
 #endif
-
-                byte[] loadPrologue = Prologue(load);
-                _mia = new NativeHook<MiaFn>
-                {
-                    Target = load,
-                    Detour = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, byte, IntPtr, IntPtr>)&MiaDetour,
-                };
-                _mia.Attach();
-                _miaTramp = _mia.Trampoline;
-                Diagnostics.Info("AddressableHandleAutoReleaser._MIA hooked");
-                ok &= Landed(Hook.JacketMaterial, load, loadPrologue);
+                ok &= Attach(Hook.JacketMaterial, load,
+                             (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, byte, IntPtr, IntPtr>)&MiaDetour,
+                             out _mia, out _miaTramp);
             }
 
             ok &= InstallChartReference();
@@ -99,16 +83,9 @@ namespace InFalsusChartLoader
                 return false;
             }
 
-            byte[] prologue = Prologue(target);
-            _uma = new NativeHook<UmaFn>
-            {
-                Target = target,
-                Detour = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, int, IntPtr, IntPtr>)&UmaDetour,
-            };
-            _uma.Attach();
-            _umaTramp = _uma.Trampoline;
-            Diagnostics.Info("GameplayBackgrounds._UmA hooked");
-            return Landed(Hook.Background, target, prologue);
+            return Attach(Hook.Background, target,
+                          (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, int, IntPtr, IntPtr>)&UmaDetour,
+                          out _uma, out _umaTramp);
         }
 
         /// <summary>Installs the `_ZOA` hook.</summary>
@@ -122,16 +99,9 @@ namespace InFalsusChartLoader
                 return false;
             }
 
-            byte[] prologue = Prologue(target);
-            _zoa = new NativeHook<ZoaFn>
-            {
-                Target = target,
-                Detour = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, byte, IntPtr, IntPtr>)&ZoaDetour,
-            };
-            _zoa.Attach();
-            _zoaTramp = _zoa.Trampoline;
-            Diagnostics.Info("SongData._ZOA hooked");
-            return Landed(Hook.ChartReference, target, prologue);
+            return Attach(Hook.ChartReference, target,
+                          (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, byte, IntPtr, IntPtr>)&ZoaDetour,
+                          out _zoa, out _zoaTramp);
         }
 
         /// <summary>Installs the `_LIA` hook.</summary>
@@ -145,39 +115,18 @@ namespace InFalsusChartLoader
                 return false;
             }
 
-            byte[] prologue = Prologue(target);
-            _lia = new NativeHook<LiaFn>
-            {
-                Target = target,
-                Detour = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, IntPtr>)&LiaDetour,
-            };
-            _lia.Attach();
-            _liaTramp = _lia.Trampoline;
-            Diagnostics.Info("AddressableHandleAutoReleaser._LIA hooked");
-            return Landed(Hook.ChartMaterial, target, prologue);
+            return Attach(Hook.ChartMaterial, target,
+                          (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, IntPtr>)&LiaDetour,
+                          out _lia, out _liaTramp);
         }
 
         private static void DetachJacket()
         {
-            _uma?.Detach();
-            _uma = null;
-            _umaTramp = null;
-
-            _lia?.Detach();
-            _lia = null;
-            _liaTramp = null;
-
-            _zoa?.Detach();
-            _zoa = null;
-            _zoaTramp = null;
-
-            _mia?.Detach();
-            _mia = null;
-            _miaTramp = null;
-
-            _apa?.Detach();
-            _apa = null;
-            _apaTramp = null;
+            Detach(ref _uma, ref _umaTramp);
+            Detach(ref _lia, ref _liaTramp);
+            Detach(ref _zoa, ref _zoaTramp);
+            Detach(ref _mia, ref _miaTramp);
+            Detach(ref _apa, ref _apaTramp);
         }
 
         /// <summary>Answers a jacket request and arms the material for the load.</summary>

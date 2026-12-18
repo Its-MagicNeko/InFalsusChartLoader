@@ -52,21 +52,13 @@ namespace InFalsusChartLoader
         private static int _packCardListField = Offsets.Unresolved;
         private static int _cardPackField = Offsets.Unresolved;
         private static IntPtr _localizationInfo;
-        private static IntPtr _outlineUpdateInfo;
-        private static IntPtr _packCardUpdateInfo;
+        private static IntPtr _packDifficultyRefreshInfo;
         private static bool _switchReady;
         private static bool _switchMissing;
-        private static bool _outlineReady;
-        private static bool _outlineMissing;
-        private static bool _cardsReady;
-        private static bool _cardsMissing;
+        private static bool _layerReady;
+        private static bool _layerMissing;
 
         private static int _packButtonField = Offsets.Unresolved;
-        private static int _packInfoField = Offsets.Unresolved;
-        private static IntPtr _packTitleInfo;
-        private static bool _titleReady;
-        private static bool _titleMissing;
-        private static bool _titleFellBack;
         private static string _screenSignature;
 
         /// <summary>The largest PackInfo a pack switch will copy.</summary>
@@ -95,13 +87,11 @@ namespace InFalsusChartLoader
             {
                 Diagnostics.Info($"probe: refresh pack id={packId} is gone; showing all songs");
                 packId = ushort.MaxValue;
-                _titleFellBack = DeselectPack();
+                SetSelectedPack(ushort.MaxValue);
             }
 
             IntPtr layer = Memory.Ptr(scene + _packLayerField);
             IntPtr fresh = IntPtr.Zero;
-            int slot = -1;
-            bool packEmpty = false;
             bool allSongsButton = fromLast && packId == ushort.MaxValue && !CategoryOpen(layer);
             Diagnostics.Info($"probe: refresh pack id={packId}");
 
@@ -138,15 +128,7 @@ namespace InFalsusChartLoader
                     return;
                 }
 
-                slot = ReplacePackView(layer, packId, fresh);
-
-                IntPtr songs = Memory.Ptr(fresh + _ihPackField + Offsets.Pack.Songs);
-                packEmpty = ArrayCount(songs) == 0;
-                if (packEmpty)
-                {
-                    Diagnostics.Info($"probe: refresh pack={packId} empty; showing all songs");
-                    _titleFellBack = DeselectPack();
-                }
+                ReplacePackView(layer, packId, fresh);
             }
 
             RefreshSongs(scene);
@@ -176,20 +158,13 @@ namespace InFalsusChartLoader
             }
             else
             {
-                ApplyInline(scene, packEmpty ? IntPtr.Zero : fresh);
-            }
-
-            if (_titleFellBack)
-            {
-                _titleFellBack = false;
-                ShowAllSongsTitle(scene);
+                ApplyInline(scene, fresh);
             }
 
             bool rebuildPending = _screenSignature != null &&
                                   SongCatalog.PackScreenSignature() != _screenSignature;
 
             RefreshCards(scene);
-            if (!rebuildPending) RefreshPackScreen(layer, fresh, slot);
 
 #if DEBUG
             Diagnostics.Info($"probe: refresh after songs={ListCount(scene, _songsListField)} " +
@@ -200,6 +175,8 @@ namespace InFalsusChartLoader
 
             if (rebuildPending)
                 PackScreenRebuild.Rebuild(scene);
+            else
+                RefreshPackLayer(layer, packId, fresh);
         }
 
 #if DEBUG
@@ -417,7 +394,7 @@ namespace InFalsusChartLoader
             }
 
             IntPtr dataAccess = Memory.Ptr(layer + _packSceneAccessField);
-            IntPtr save = Save();
+            IntPtr save = Selection.Save();
             byte difficulty = Memory.U8(layer + _packDifficultyField);
             int localization = CurrentLocalization();
 
@@ -470,70 +447,37 @@ namespace InFalsusChartLoader
             return false;
         }
 
-        /// <summary>Puts a rebuilt custom pack view where the pack screen looks it up.</summary>
-        internal static void AdoptPackView(IntPtr layer, IntPtr fresh)
+        /// <summary>Resolves members for refreshing the category layer.</summary>
+        private static bool PreparePackLayer()
         {
-            if (fresh == IntPtr.Zero || !PreparePackSwitch()) return;
-
-            ushort packId = Memory.U16(fresh + _ihPackField);
-            if (!SongCatalog.IsCustomPack(packId)) return;
-            ReplacePackView(layer, packId, fresh);
-        }
-
-        /// <summary>Resolves what the category screen's pack list needs, or says once why it cannot be refreshed.</summary>
-        private static bool PreparePackOutline()
-        {
-            if (_outlineReady) return true;
-            if (_outlineMissing) return false;
+            if (_layerReady) return true;
+            if (_layerMissing) return false;
             if (!PreparePackSwitch())
             {
-                _outlineMissing = true;
+                _layerMissing = true;
                 return false;
             }
 
             _packOutlineListField = FieldResolver.Field("PackSelectScene", "_ff");
             _outlinePackField = FieldResolver.Field("PackOutlineMember", "_df");
-            _outlineUpdateInfo = MethodResolver.MethodInfoByRuntime("PackOutlineMember", "_XB");
-            if (_packOutlineListField < 0 || _outlinePackField < 0 ||
-                _outlineUpdateInfo == IntPtr.Zero ||
-                Il2CppInterop.Runtime.IL2CPP.il2cpp_method_get_param_count(_outlineUpdateInfo) != 1)
-            {
-                _outlineMissing = true;
-                Diagnostics.Error(OutlineFailed);
-                return false;
-            }
-
-            _outlineReady = true;
-            return true;
-        }
-
-        /// <summary>Resolves the small pack cards the pack screen pools, or says once why they cannot be refreshed.</summary>
-        private static bool PreparePackCards()
-        {
-            if (_cardsReady) return true;
-            if (_cardsMissing) return false;
-            if (!PreparePackSwitch())
-            {
-                _cardsMissing = true;
-                return false;
-            }
-
             _topPackContainerField = FieldResolver.Field("PackSelectScene", "topScrollContainer");
             _bottomPackContainerField = FieldResolver.Field("PackSelectScene", "bottomScrollContainer");
             _packCardListField = FieldResolver.Field("PackSelectScrollContainer", "_jr");
             _cardPackField = FieldResolver.Field("PackVisualMemberSmall", "_Pf");
-            _packCardUpdateInfo = MethodResolver.MethodInfoByRuntime("PackSelectScrollContainer", "_zn");
-            if (_topPackContainerField < 0 || _bottomPackContainerField < 0 ||
+            _packDifficultyRefreshInfo = MethodResolver.MethodInfoByRuntime("PackSelectScene", "_lc");
+
+            if (_packOutlineListField < 0 || _outlinePackField < 0 ||
+                _topPackContainerField < 0 || _bottomPackContainerField < 0 ||
                 _packCardListField < 0 || _cardPackField < 0 ||
-                _packCardUpdateInfo == IntPtr.Zero ||
-                Il2CppInterop.Runtime.IL2CPP.il2cpp_method_get_param_count(_packCardUpdateInfo) != 1)
+                _packDifficultyRefreshInfo == IntPtr.Zero ||
+                Il2CppInterop.Runtime.IL2CPP.il2cpp_method_get_param_count(_packDifficultyRefreshInfo) != 1)
             {
-                _cardsMissing = true;
+                _layerMissing = true;
                 Diagnostics.Error(OutlineFailed);
                 return false;
             }
 
-            _cardsReady = true;
+            _layerReady = true;
             return true;
         }
 
@@ -541,84 +485,101 @@ namespace InFalsusChartLoader
         internal const string OutlineFailed =
             "the pack list's counts could not be refreshed in this build; a reloaded pack will keep the counts it was first shown with";
 
-        /// <summary>Updates every category entry that belongs to one of this mod's packs.</summary>
-        internal static void RefreshPackOutline()
+        /// <summary>Refreshes custom pack views on the category layer.</summary>
+        private static void RefreshPackLayer(IntPtr layer, ushort currentPackId, IntPtr currentFresh)
         {
-            if (!PreparePackOutline()) return;
-
-            IntPtr scene = Scene();
-            if (scene == IntPtr.Zero) return;
-
-            IntPtr layer = Memory.Ptr(scene + _packLayerField);
             if (!Memory.LooksLikeObject(layer)) return;
+            if (!PreparePackLayer()) return;
 
-            IntPtr outlines = Memory.Ptr(layer + _packOutlineListField);
-            if (!Memory.TryList(outlines, out IntPtr items, out int count)) return;
+            IntPtr list = Memory.Ptr(layer + _packListField);
+            if (!Memory.TryList(list, out IntPtr items, out int count)) return;
 
-            byte difficulty = Memory.U8(layer + _packDifficultyField);
-            IntPtr* args = stackalloc IntPtr[1];
-            args[0] = (IntPtr)(&difficulty);
+            var rebuilt = new Dictionary<ushort, IntPtr>();
+            if (currentFresh != IntPtr.Zero && SongCatalog.IsCustomPack(currentPackId))
+                rebuilt[currentPackId] = currentFresh;
+
+            int shown = Memory.I32(layer + _packIndexField);
+            IntPtr shownFresh = IntPtr.Zero;
 
             for (int i = 0; i < count; i++)
             {
-                IntPtr outline = Memory.Ptr(items + i * IntPtr.Size);
-                if (!Memory.LooksLikeObject(outline)) continue;
-
-                IntPtr info = Memory.Ptr(outline + _outlinePackField);
+                IntPtr info = Memory.Ptr(items + i * IntPtr.Size);
                 if (!Memory.LooksLikeObject(info)) continue;
 
                 ushort packId = Memory.U16(info + _ihPackField);
                 if (!SongCatalog.IsCustomPack(packId)) continue;
 
-                IntPtr fresh = PackViewFor(layer, info);
-                if (fresh == IntPtr.Zero) continue;
+                if (!rebuilt.TryGetValue(packId, out IntPtr fresh))
+                {
+                    fresh = PackViewFor(layer, info);
+                    if (fresh != IntPtr.Zero)
+                    {
+                        Memory.WritePtr(items + i * IntPtr.Size, fresh);
+                        rebuilt[packId] = fresh;
+                    }
+                }
+                else if (info != fresh)
+                {
+                    Memory.WritePtr(items + i * IntPtr.Size, fresh);
+                }
 
-                Memory.WritePtr(outline + _outlinePackField, fresh);
-                ReplacePackView(layer, packId, fresh);
-                RefreshPackCards(layer, fresh);
-
-                Diagnostics.Info($"probe: pack counts old={ArrayCount(Memory.Ptr(info + _ihPackField + Offsets.Pack.Songs))} " +
-                                 $"new={ArrayCount(Memory.Ptr(fresh + _ihPackField + Offsets.Pack.Songs))}");
-
-                IntPtr raised = IntPtr.Zero;
-                Il2CppInterop.Runtime.IL2CPP.il2cpp_runtime_invoke(_outlineUpdateInfo, outline,
-                                                                    (void**)args, ref raised);
-                if (raised != IntPtr.Zero)
-                    Diagnostics.Error("the pack list's counts could not be refreshed: " + Raised.Text(raised));
-                else
-                    Diagnostics.Info($"probe: pack outline refreshed (id {packId})");
+                if (i == shown && rebuilt.TryGetValue(packId, out IntPtr active))
+                    shownFresh = active;
             }
 
-            if (!PackSetup.SyncSceneVisuals(layer)) return;
+            if (rebuilt.Count > 0)
+            {
+                IntPtr outlines = Memory.Ptr(layer + _packOutlineListField);
+                if (Memory.TryList(outlines, out IntPtr outlineItems, out int outlineCount))
+                {
+                    for (int i = 0; i < outlineCount; i++)
+                    {
+                        IntPtr outline = Memory.Ptr(outlineItems + i * IntPtr.Size);
+                        if (!Memory.LooksLikeObject(outline)) continue;
+
+                        IntPtr info = Memory.Ptr(outline + _outlinePackField);
+                        if (!Memory.LooksLikeObject(info)) continue;
+
+                        ushort packId = Memory.U16(info + _ihPackField);
+                        if (rebuilt.TryGetValue(packId, out IntPtr fresh))
+                            Memory.WritePtr(outline + _outlinePackField, fresh);
+                    }
+                }
+
+                RebindPackCards(layer, _topPackContainerField, rebuilt);
+                RebindPackCards(layer, _bottomPackContainerField, rebuilt);
+
+                if (shownFresh != IntPtr.Zero)
+                    RefreshPackScreen(layer, shownFresh, shown);
+
+                byte difficulty = Memory.U8(layer + _packDifficultyField);
+                byte other = SongCatalog.OtherDifficultyFlag(difficulty);
+                Memory.WriteU8(layer + _packDifficultyField, other);
+
+                IntPtr* args = stackalloc IntPtr[1];
+                args[0] = (IntPtr)(&difficulty);
+                IntPtr raised = IntPtr.Zero;
+                Il2CppInterop.Runtime.IL2CPP.il2cpp_runtime_invoke(_packDifficultyRefreshInfo, layer,
+                                                                    (void**)args, ref raised);
+                if (raised != IntPtr.Zero)
+                {
+                    Memory.WriteU8(layer + _packDifficultyField, difficulty);
+                    Diagnostics.Error("the pack list's counts could not be refreshed: " + Raised.Text(raised));
+                }
+            }
+
+            PackSetup.SyncSceneVisuals(layer);
         }
 
-        /// <summary>Rebinds the pack screen's small cards for one custom pack and rewrites their texts.</summary>
-        private static void RefreshPackCards(IntPtr layer, IntPtr fresh)
+        /// <summary>Updates one scroll container's pack cards.</summary>
+        private static void RebindPackCards(IntPtr layer, int field, Dictionary<ushort, IntPtr> rebuilt)
         {
-            if (fresh == IntPtr.Zero) return;
-
-            ushort packId = Memory.U16(fresh + _ihPackField);
-            if (!SongCatalog.IsCustomPack(packId)) return;
-            if (!PreparePackCards()) return;
-
-            int touched = 0;
-            touched += RebindPackCards(layer, _topPackContainerField, packId, fresh);
-            touched += RebindPackCards(layer, _bottomPackContainerField, packId, fresh);
-            Diagnostics.Info($"probe: pack cards refreshed (id {packId}, cards={touched})");
-        }
-
-        /// <summary>Rebinds one scroll container's visible cards, then lets the container rewrite them.</summary>
-        private static int RebindPackCards(IntPtr layer, int field, ushort packId, IntPtr fresh)
-        {
-            if (field < 0) return 0;
-
             IntPtr container = Memory.Ptr(layer + field);
-            if (!Memory.LooksLikeObject(container)) return 0;
+            if (!Memory.LooksLikeObject(container)) return;
 
             IntPtr cards = Memory.Ptr(container + _packCardListField);
-            if (!Memory.TryList(cards, out IntPtr items, out int count)) return 0;
+            if (!Memory.TryList(cards, out IntPtr items, out int count)) return;
 
-            int touched = 0;
             for (int i = 0; i < count; i++)
             {
                 IntPtr card = Memory.Ptr(items + i * IntPtr.Size);
@@ -626,58 +587,16 @@ namespace InFalsusChartLoader
 
                 IntPtr info = Memory.Ptr(card + _cardPackField);
                 if (!Memory.LooksLikeObject(info)) continue;
-                if (Memory.U16(info + _ihPackField) != packId) continue;
 
-                Memory.WritePtr(card + _cardPackField, fresh);
-                touched++;
+                ushort packId = Memory.U16(info + _ihPackField);
+                if (rebuilt.TryGetValue(packId, out IntPtr fresh))
+                    Memory.WritePtr(card + _cardPackField, fresh);
             }
-
-            byte difficulty = Memory.U8(layer + _packDifficultyField);
-            IntPtr* args = stackalloc IntPtr[1];
-            args[0] = (IntPtr)(&difficulty);
-
-            IntPtr raised = IntPtr.Zero;
-            Il2CppInterop.Runtime.IL2CPP.il2cpp_runtime_invoke(_packCardUpdateInfo, container, (void**)args, ref raised);
-            if (raised != IntPtr.Zero)
-                Diagnostics.Error("the pack list's counts could not be refreshed: " + Raised.Text(raised));
-
-            return touched;
         }
 
         /// <summary>The number of elements in one array, or -1.</summary>
         private static int ArrayCount(IntPtr array) =>
             Memory.LooksLikeObject(array) ? Memory.I32(array + Offsets.Runtime.ArrayLength) : -1;
-
-        /// <summary>Rebuilds the pack the category screen is showing, whether or not it is the current one.</summary>
-        internal static void RefreshDisplayedPack()
-        {
-            if (!PreparePackSwitch()) return;
-
-            IntPtr scene = Scene();
-            if (scene == IntPtr.Zero) return;
-
-            IntPtr layer = Memory.Ptr(scene + _packLayerField);
-            if (!Memory.LooksLikeObject(layer)) return;
-
-            IntPtr list = Memory.Ptr(layer + _packListField);
-            if (!Memory.TryList(list, out IntPtr items, out int count)) return;
-
-            int at = Memory.I32(layer + _packIndexField);
-            if (at < 0 || at >= count) return;
-
-            IntPtr info = Memory.Ptr(items + at * IntPtr.Size);
-            if (!Memory.LooksLikeObject(info)) return;
-
-            ushort packId = Memory.U16(info + _ihPackField);
-            if (!SongCatalog.IsCustomPack(packId)) return;
-
-            IntPtr fresh = PackViewFor(layer, info);
-            if (fresh == IntPtr.Zero) return;
-
-            Memory.WritePtr(items + at * IntPtr.Size, fresh);
-            RefreshPackScreen(layer, fresh, at);
-            Diagnostics.Info($"probe: displayed pack refreshed (id {packId})");
-        }
 
         /// <summary>The game's current localization, or -1 when it cannot be asked.</summary>
         private static int CurrentLocalization()
@@ -740,7 +659,7 @@ namespace InFalsusChartLoader
 
             ClearList(list);
 
-            IntPtr save = Save();
+            IntPtr save = Selection.Save();
             if (!Memory.LooksLikeObject(save)) return;
 
             byte difficulty = 1;
@@ -782,7 +701,7 @@ namespace InFalsusChartLoader
         private static IntPtr BuildPack(IntPtr scene, IntPtr packInfo)
         {
             if (_dataAccessField < 0) return IntPtr.Zero;
-            return BuildPackCore(packInfo, Memory.Ptr(scene + _dataAccessField), Save(), 1, 0);
+            return BuildPackCore(packInfo, Memory.Ptr(scene + _dataAccessField), Selection.Save(), 1, 0);
         }
 
         /// <summary>A pack view model built from one PackInfo and the object that owns it.</summary>
@@ -813,37 +732,6 @@ namespace InFalsusChartLoader
             return fresh;
         }
 
-        /// <summary>Puts the save's selected pack back to all songs when the custom pack is empty.</summary>
-        private static bool DeselectPack()
-        {
-            if (_selectPackInfo == IntPtr.Zero)
-            {
-                DeselectFailed("no pack setter in this build");
-                return false;
-            }
-
-            IntPtr save = Save();
-            if (!Memory.LooksLikeObject(save))
-            {
-                DeselectFailed("the save object is not there");
-                return false;
-            }
-
-            ushort none = ushort.MaxValue;
-            IntPtr* args = stackalloc IntPtr[1];
-            args[0] = (IntPtr)(&none);
-
-            IntPtr raised = IntPtr.Zero;
-            Il2CppInterop.Runtime.IL2CPP.il2cpp_runtime_invoke(_selectPackInfo, save, (void**)args, ref raised);
-            if (raised != IntPtr.Zero)
-            {
-                DeselectFailed(Raised.Text(raised));
-                return false;
-            }
-
-            return true;
-        }
-
         /// <summary>The pack the save has selected.</summary>
         internal static bool SelectedPack(out ushort packId)
         {
@@ -866,7 +754,7 @@ namespace InFalsusChartLoader
                 return false;
             }
 
-            IntPtr save = Save();
+            IntPtr save = Selection.Save();
             if (!Memory.LooksLikeObject(save))
             {
                 HoldFailed("the save object is not there");
@@ -890,38 +778,28 @@ namespace InFalsusChartLoader
         /// <summary>Records what the category screen was built from.</summary>
         internal static void NotePackScreenBuilt(string screenSignature) => _screenSignature = screenSignature;
 
-        /// <summary>The one sentence reported when an empty pack could not be deselected.</summary>
-        private const string DeselectFailedText =
-            "the empty pack could not be deselected; re-entering the song select with it selected will fail: ";
-
-        private static void DeselectFailed(string why) => Diagnostics.Error(DeselectFailedText + why);
-
         /// <summary>The one sentence reported when the category screen's position cannot be held across its rebuild.</summary>
         private const string HoldFailedText =
             "the category screen's position could not be held across its rebuild: ";
 
         internal static void HoldFailed(string why) => Diagnostics.Error(HoldFailedText + why);
 
-        /// <summary>The one sentence reported when the pack title cannot be moved back to all songs.</summary>
-        private const string PackTitleFailed =
-            "the song select's pack title could not be updated in this build; it will keep the name of the pack that left";
-
         /// <summary>Whether the category screen owns input at the moment.</summary>
         private static bool CategoryOpen(IntPtr layer)
         {
             if (!Memory.LooksLikeObject(layer)) return false;
 
-            IntPtr klass = FieldResolver.ClassPointer("InputManager");
+            IntPtr klass = FieldResolver.ClassPointer("ifapp.Game.Input.InputManager");
             if (klass == IntPtr.Zero) return false;
 
             IntPtr statics = FieldResolver.Statics(klass);
-            int instanceField = FieldResolver.Field("InputManager", "Instance");
+            int instanceField = FieldResolver.Field("ifapp.Game.Input.InputManager", "Instance");
             IntPtr manager = statics != IntPtr.Zero && instanceField >= 0
                 ? Memory.Ptr(statics + instanceField)
                 : IntPtr.Zero;
             if (!Memory.LooksLikeObject(manager)) return false;
 
-            IntPtr method = MethodInfo("InputManager", "IsCurrentTopCurrentInputStack", 1);
+            IntPtr method = MethodInfo("ifapp.Game.Input.InputManager", "IsCurrentTopCurrentInputStack", 1);
             if (method == IntPtr.Zero) return false;
 
             IntPtr* args = stackalloc IntPtr[1];
@@ -954,102 +832,13 @@ namespace InFalsusChartLoader
             return true;
         }
 
-        /// <summary>
-        /// Puts the song select's pack button back on all songs, through the game's own `_Tn` and the
-        /// all-songs pack info the scene keeps (`_pr`) — the same pair `_Mo(null)` uses.
-        /// </summary>
-        private static void ShowAllSongsTitle(IntPtr scene)
-        {
-            if (!PreparePackTitle()) return;
-
-            IntPtr container = Memory.Ptr(scene + _packButtonField);
-            if (!Memory.LooksLikeObject(container))
-            {
-                Diagnostics.Error(PackTitleFailed);
-                return;
-            }
-
-            IntPtr dataAccess = Memory.Ptr(scene + _dataAccessField);
-            IntPtr save = Save();
-            int localization = CurrentLocalization();
-            if (!Memory.LooksLikeObject(dataAccess) || !Memory.LooksLikeObject(save) || localization < 0)
-            {
-                Diagnostics.Error(PackTitleFailed);
-                return;
-            }
-
-            IntPtr view = BuildPackCore(scene + _packInfoField, dataAccess, save, 1, localization);
-            if (view == IntPtr.Zero)
-            {
-                Diagnostics.Error(PackTitleFailed);
-                return;
-            }
-
-            IntPtr* args = stackalloc IntPtr[1];
-            args[0] = (IntPtr)(&view);
-
-            IntPtr raised = IntPtr.Zero;
-            Il2CppInterop.Runtime.IL2CPP.il2cpp_runtime_invoke(_packTitleInfo, container, (void**)args, ref raised);
-            if (raised != IntPtr.Zero)
-            {
-                Diagnostics.Error(PackTitleFailed + " " + Raised.Text(raised));
-                return;
-            }
-
-            Diagnostics.Info("probe: pack title set to all songs");
-        }
-
-        /// <summary>Resolves what putting the pack button back on all songs needs.</summary>
-        private static bool PreparePackTitle()
-        {
-            if (_titleReady) return true;
-            if (_titleMissing) return false;
-            if (!PreparePackSwitch())
-            {
-                _titleMissing = true;
-                return false;
-            }
-
-            _packButtonField = FieldResolver.Field(SceneType, "packSelectButtonContainer");
-            _packInfoField = FieldResolver.Field(SceneType, "_pr");
-            _packTitleInfo = MethodInfo("PackSelectButtonContainer", "_Tn", 1);
-
-            if (_packButtonField < 0 || _packInfoField < 0 || _packTitleInfo == IntPtr.Zero)
-            {
-                _titleMissing = true;
-                Diagnostics.Error(PackTitleFailed);
-                return false;
-            }
-
-            _titleReady = true;
-            return true;
-        }
-
-        /// <summary>The player's save object.</summary>
-        private static IntPtr Save()
-        {
-            IntPtr klass = FieldResolver.ClassPointer("_NH");
-            if (klass == IntPtr.Zero) return IntPtr.Zero;
-
-            IntPtr statics = FieldResolver.Statics(klass);
-            if (statics == IntPtr.Zero) return IntPtr.Zero;
-
-            return Memory.Ptr(statics);
-        }
-
         /// <summary>The pack the save has selected, or 0xFFFF for all songs.</summary>
         private static bool CurrentPackId(out ushort packId)
         {
             packId = ushort.MaxValue;
 
-            IntPtr klass = FieldResolver.ClassPointer("_NH");
-            if (klass == IntPtr.Zero) return false;
-
-            IntPtr statics = FieldResolver.Statics(klass);
-            if (statics == IntPtr.Zero) return false;
-
-            IntPtr save = Memory.Ptr(statics);
-            if (!Memory.LooksLikeObject(save)) return false;
+            IntPtr save = Selection.Save();
+            if (save == IntPtr.Zero) return false;
 
             IntPtr raised = IntPtr.Zero;
             IntPtr boxed = Il2CppInterop.Runtime.IL2CPP.il2cpp_runtime_invoke(_aoAInfo, save, null, ref raised);
@@ -1135,15 +924,7 @@ namespace InFalsusChartLoader
             if (!Resolve()) return;
             if (_selectedField < 0) return;
 
-            foreach (KeyValuePair<ushort, ChartInfo> slot in SongCatalog.ById)
-            {
-                if (!string.Equals(slot.Value.BaseName, name, StringComparison.Ordinal)) continue;
-
-                Memory.WriteU16(scene + _selectedField, slot.Key);
-                return;
-            }
-
-            Memory.WriteU16(scene + _selectedField, 0);
+            Memory.WriteU16(scene + _selectedField, SongCatalog.TryIdOf(name, out ushort id) ? id : (ushort)0);
         }
 
         /// <summary>The live song-select scene, or zero.</summary>

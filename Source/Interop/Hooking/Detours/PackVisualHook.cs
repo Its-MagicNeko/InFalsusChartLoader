@@ -108,16 +108,10 @@ namespace InFalsusChartLoader
                 return false;
             }
 
-            byte[] prologue = Prologue(target);
-            _packRow = new NativeHook<PackRowFn>
-            {
-                Target = target,
-                Detour = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, uint, void>)&PackRowDetour,
-            };
-            _packRow.Attach();
-            _packRowTramp = _packRow.Trampoline;
             Diagnostics.Info($"the pack row accessor is at 0x{target.ToInt64():X}");
-            return Landed(Hook.PackRow, target, prologue);
+            return Attach(Hook.PackRow, target,
+                          (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, uint, void>)&PackRowDetour,
+                          out _packRow, out _packRowTramp);
         }
 
         /// <summary>Answers this mod's pack with the In Falsus row.</summary>
@@ -345,27 +339,15 @@ namespace InFalsusChartLoader
                 return false;
             }
 
-            byte[] prologue = Prologue(target);
-            _packDifficulty = new NativeHook<PackDifficultyFn>
-            {
-                Target = target,
-                Detour = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, byte, IntPtr, void>)&PackDifficultyDetour,
-            };
-            _packDifficulty.Attach();
-            _packDifficultyTramp = _packDifficulty.Trampoline;
-            Diagnostics.Info("PackVisualMemberLarge._vc hooked");
-            return Landed(Hook.PackVisual, target, prologue) & row;
+            return Attach(Hook.PackVisual, target,
+                          (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, byte, IntPtr, void>)&PackDifficultyDetour,
+                          out _packDifficulty, out _packDifficultyTramp) & row;
         }
 
         private static void DetachPackVisual()
         {
-            _packRow?.Detach();
-            _packRow = null;
-            _packRowTramp = null;
-
-            _packDifficulty?.Detach();
-            _packDifficulty = null;
-            _packDifficultyTramp = null;
+            Detach(ref _packRow, ref _packRowTramp);
+            Detach(ref _packDifficulty, ref _packDifficultyTramp);
             _buildCard = null;
             _buildCardInfo = IntPtr.Zero;
         }
@@ -510,24 +492,12 @@ namespace InFalsusChartLoader
                 return false;
             }
 
-            byte[] prologue = Prologue(target);
-            _packOwned = new NativeHook<PackOwnedFn>
-            {
-                Target = target,
-                Detour = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, ushort, IntPtr, byte>)&PackOwnedDetour,
-            };
-            _packOwned.Attach();
-            _packOwnedTramp = _packOwned.Trampoline;
-            Diagnostics.Info("_NH._AOA hooked");
-            return Landed(Hook.PackOwned, target, prologue);
+            return Attach(Hook.PackOwned, target,
+                          (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, ushort, IntPtr, byte>)&PackOwnedDetour,
+                          out _packOwned, out _packOwnedTramp);
         }
 
-        private static void DetachPackOwned()
-        {
-            _packOwned?.Detach();
-            _packOwned = null;
-            _packOwnedTramp = null;
-        }
+        private static void DetachPackOwned() => Detach(ref _packOwned, ref _packOwnedTramp);
 
         [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
         private static byte PackOwnedDetour(IntPtr self, ushort packId, IntPtr methodInfo)

@@ -70,7 +70,6 @@ namespace InFalsusChartLoader
             Count(InstallDifficultyState());
             Count(InstallPackVisual());
             Count(InstallPackOwned());
-            Count(InstallPackSelect());
             Count(InstallPackList());
             Count(InstallPositions());
             Count(InstallCustomResults());
@@ -95,7 +94,6 @@ namespace InFalsusChartLoader
             DetachResultsUnlock();
             DetachCustomResults();
             DetachPositions();
-            DetachPackSelect();
             DetachPackList();
             DetachPackOwned();
             DetachPackVisual();
@@ -107,6 +105,28 @@ namespace InFalsusChartLoader
             DetachGameEnd();
             DetachChartStart();
             DetachChartLoad();
+        }
+
+        /// <summary>Installs one native detour.</summary>
+        private static bool Attach<T>(Hook hook, IntPtr target, IntPtr detour,
+                                      out NativeHook<T> slot, out T trampoline) where T : Delegate
+        {
+            byte[] prologue = Prologue(target);
+            slot = new NativeHook<T> { Target = target, Detour = detour };
+            slot.Attach();
+            trampoline = slot.Trampoline;
+#if DEBUG
+            Diagnostics.Info($"{Name(hook)} hooked");
+#endif
+            return Landed(hook, target, prologue);
+        }
+
+        /// <summary>Removes one native detour.</summary>
+        private static void Detach<T>(ref NativeHook<T> slot, ref T trampoline) where T : Delegate
+        {
+            slot?.Detach();
+            slot = null;
+            trampoline = null;
         }
 
         /// <summary>The first bytes at a hook target.</summary>
@@ -148,7 +168,6 @@ namespace InFalsusChartLoader
             DifficultyState,
             PackVisual,
             PackOwned,
-            PackSelect,
             PackList,
             PackRow,
             ResultRead,
@@ -206,7 +225,6 @@ namespace InFalsusChartLoader
             Hook.DifficultyState => "_NH._UoA",
             Hook.PackVisual => "PackVisualMemberLarge._vc",
             Hook.PackOwned => "_NH._AOA",
-            Hook.PackSelect => "PackVisualMemberLarge._Ef",
             Hook.PackList => "PackSelectScene.Awake",
             Hook.PackRow => "the pack row accessor (SongSelectPackAssets[])",
             Hook.ResultRead => "GameResultsV4.TryGetResult(song)",

@@ -26,25 +26,14 @@ namespace InFalsusChartLoader
             }
 
             _hubRefreshInfo = info;
-            IntPtr target = *(IntPtr*)info;
-            byte[] prologue = Prologue(target);
-
-            _hubRefresh = new NativeHook<HubRefreshFn>
-            {
-                Target = target,
-                Detour = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, void>)&HubRefreshDetour,
-            };
-            _hubRefresh.Attach();
-            _hubRefreshTramp = _hubRefresh.Trampoline;
-            Diagnostics.Info("HubScene._WK hooked");
-            return Landed(Hook.HubRefresh, target, prologue);
+            return Attach(Hook.HubRefresh, *(IntPtr*)info,
+                          (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, void>)&HubRefreshDetour,
+                          out _hubRefresh, out _hubRefreshTramp);
         }
 
         private static void DetachHub()
         {
-            _hubRefresh?.Detach();
-            _hubRefresh = null;
-            _hubRefreshTramp = null;
+            Detach(ref _hubRefresh, ref _hubRefreshTramp);
             _hubRefreshInfo = IntPtr.Zero;
             _hub = IntPtr.Zero;
         }

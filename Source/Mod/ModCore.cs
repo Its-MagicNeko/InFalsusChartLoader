@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Threading.Tasks;
 
 namespace InFalsusChartLoader
 {
@@ -8,6 +9,13 @@ namespace InFalsusChartLoader
     {
         /// <summary>The mod's version, shared by both loader entries.</summary>
         internal const string Version = "0.4.0";
+
+        /// <summary>Concurrency options for asset loading.</summary>
+        internal static readonly ParallelOptions ParallelOptions = new ParallelOptions
+        {
+            MaxDegreeOfParallelism = Math.Max(1,
+                (int)Math.Round(Environment.ProcessorCount - 8.0 * Environment.ProcessorCount / (Environment.ProcessorCount + 24.0))),
+        };
 
         /// <summary>What was imported, waiting for the game's data to exist so it can be registered.</summary>
         private static List<ChartInfo> _imported = new List<ChartInfo>();
@@ -64,9 +72,10 @@ namespace InFalsusChartLoader
                 ChartLibrary.ImportResult imported = ChartLibrary.Import(root, Validate);
                 _imported = imported.Songs;
                 _importedPacks = imported.Packs;
+                BuildPictures(_imported, _importedPacks);
                 Diagnostics.Load($"charts: {_imported.Count} imported, {_importedPacks.Count} pack(s)");
 
-                Reload.Start(root);
+                Reload.Start(root, _imported, _importedPacks);
 
                 Hooks.Install();
 
@@ -159,6 +168,10 @@ namespace InFalsusChartLoader
                 _registered = true;
                 Diagnostics.Error($"registering the custom songs failed: {Diagnostics.Describe(e)}");
             }
+            finally
+            {
+                if (_registered) JacketFactory.ClearDecoded();
+            }
         }
 
         /// <summary>Stops every detour. The loader calls this once, on the way out.</summary>
@@ -168,6 +181,7 @@ namespace InFalsusChartLoader
             SelectionRestoreProbe.Uninstall();
             PackButtonProbe.Uninstall();
 #endif
+            Reload.Stop();
             PackVisuals.ReleaseAll();
             Hooks.Uninstall();
         }
@@ -182,10 +196,28 @@ namespace InFalsusChartLoader
                 return new List<ChartInfo>();
             }
 
-            var ready = new List<ChartInfo>(charts.Count);
-            foreach (ChartInfo info in charts)
+            var prepared = new AudioCodec.Prepared[charts.Count];
+            var reasons = new string[charts.Count];
+
+            Parallel.For(0, charts.Count, ParallelOptions,
+                i => AudioCatalog.Prepare(charts[i].SongPath, out prepared[i], out reasons[i]));
+
+            int validCount = 0;
+            for (int i = 0; i < prepared.Length; i++)
+                if (prepared[i] != null) validCount++;
+            StreamingAssets.EnsureCapacity(validCount);
+
+            var ready = new List<ChartInfo>(validCount);
+            for (int i = 0; i < charts.Count; i++)
             {
-                if (AudioCatalog.Add(info.BaseName, info.SongPath, out string reason)) ready.Add(info);
+                ChartInfo info = charts[i];
+                if (prepared[i] == null)
+                {
+                    Diagnostics.Error($"'{info.Name}' was left out: {reasons[i]}");
+                    continue;
+                }
+
+                if (AudioCatalog.Adopt(info.BaseName, prepared[i], out string reason)) ready.Add(info);
                 else Diagnostics.Error($"'{info.Name}' was left out: {reason}");
             }
 
@@ -225,18 +257,50 @@ namespace InFalsusChartLoader
                 }
             }
 
-            if (!JacketCatalog.Add(info, out string jacketReason))
-                Diagnostics.Warn($"'{info.Name}' has no jacket of its own: {jacketReason}");
+            return null;
+        }
 
-            if (!BackgroundCatalog.Add(info, out string backgroundReason))
-                Diagnostics.Warn($"'{info.Name}' has no background of its own: {backgroundReason}");
+        /// <summary>Builds pictures for the imported songs and packs.</summary>
+        internal static void BuildPictures(List<ChartInfo> songs, List<PackManifest> packs)
+        {
+            var pngs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            void Collect(string[] paths, string kind)
+            {
+                if (paths == null) return;
+                foreach (string path in paths)
+                {
+                    if (string.IsNullOrEmpty(path)) continue;
+                    if (kind == "background" && string.Equals(System.IO.Path.GetExtension(path), ".mp4", StringComparison.OrdinalIgnoreCase)) continue;
+                    if (kind != null && JacketFactory.HasBuilt(path, kind)) continue;
+                    pngs.Add(path);
+                }
+            }
+
+            foreach (ChartInfo info in songs)
+            {
+                Collect(info.JacketPaths, "jacket");
+                Collect(info.BackgroundPaths, "background");
+            }
+
+            foreach (PackManifest pack in packs)
+                if (!pack.UseGamePictures) Collect(pack.JacketPaths, null);
+
+            JacketFactory.Predecode(pngs);
+
+            foreach (ChartInfo info in songs)
+            {
+                if (!JacketCatalog.Add(info, out string jacketReason))
+                    Diagnostics.Warn($"'{info.Name}' has no jacket of its own: {jacketReason}");
+
+                if (!BackgroundCatalog.Add(info, out string backgroundReason))
+                    Diagnostics.Warn($"'{info.Name}' has no background of its own: {backgroundReason}");
 
 #if DEBUG
-            Probe.Imported(info, AudioCatalog.IndexOf(info.BaseName), AudioCatalog.BytesOf(info.BaseName),
-                           JacketCatalog.Count);
+                Probe.Imported(info, AudioCatalog.IndexOf(info.BaseName), AudioCatalog.BytesOf(info.BaseName),
+                               JacketCatalog.Count);
 #endif
-
-            return null;
+            }
         }
     }
 }

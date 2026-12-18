@@ -776,19 +776,27 @@ namespace InFalsusChartLoader
         /// <summary>An absolute Windows path as a <c>VideoPlayer</c> URL.</summary>
         private static string FileUrl(string path) => "file:///" + path.Replace('\\', '/');
 
+        private static readonly Dictionary<(IntPtr, string, int), IntPtr> Methods =
+            new Dictionary<(IntPtr, string, int), IntPtr>();
+
         /// <summary>A method of an instance's own class.</summary>
         private static IntPtr Entry(IntPtr instance, string name, int parameters)
         {
             if (!Memory.LooksLikeObject(instance)) return IntPtr.Zero;
-            return Il2CppInterop.Runtime.IL2CPP.il2cpp_class_get_method_from_name(
-                Il2CppInterop.Runtime.IL2CPP.il2cpp_object_get_class(instance), name, parameters);
+            return EntryOn(Il2CppInterop.Runtime.IL2CPP.il2cpp_object_get_class(instance), name, parameters);
         }
 
         /// <summary>A method of a class the mod resolved itself.</summary>
         private static IntPtr EntryOn(IntPtr klass, string name, int parameters)
         {
             if (klass == IntPtr.Zero) return IntPtr.Zero;
-            return Il2CppInterop.Runtime.IL2CPP.il2cpp_class_get_method_from_name(klass, name, parameters);
+
+            var key = (klass, name, parameters);
+            if (Methods.TryGetValue(key, out IntPtr cached)) return cached;
+
+            IntPtr method = Il2CppInterop.Runtime.IL2CPP.il2cpp_class_get_method_from_name(klass, name, parameters);
+            if (method != IntPtr.Zero) Methods[key] = method;
+            return method;
         }
 
         /// <summary>A Unity class, by assembly and name.</summary>

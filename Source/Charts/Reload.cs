@@ -1,155 +1,89 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace InFalsusChartLoader
 {
     /// <summary>Watches <c>Charts/</c> and rebuilds the custom songs when its files change.</summary>
     internal static class Reload
     {
-        private const string ChartsFolder = "Charts";
-
-        /// <summary>One poll per quarter second; a change is applied after two polls see it alike.</summary>
         private const long IntervalMs = 250;
 
         private static string _root;
-        private static Dictionary<string, (long Ticks, long Length)> _applied;
-        private static Dictionary<string, (long Ticks, long Length)> _pending;
-        private static long _next;
+        private static FileSystemWatcher _watcher;
+        private static volatile bool _dirty;
+        private static long _readyAt;
+        private static Dictionary<string, (long Ticks, long Length)> _mediaStamps =
+            new Dictionary<string, (long Ticks, long Length)>(StringComparer.OrdinalIgnoreCase);
 
         /// <summary>Starts watching the folder the initial import used.</summary>
-        internal static void Start(string root)
+        internal static void Start(string root, List<ChartInfo> songs, List<PackManifest> packs)
         {
+            Stop();
             _root = root;
-            _applied = Scan();
-            _pending = null;
-            _next = Environment.TickCount64 + IntervalMs;
-        }
+            _mediaStamps = StampMedia(songs, packs);
+            _dirty = false;
 
-        /// <summary>Reads the folder's stamps and applies the first change it sees.</summary>
-        internal static void Poll()
-        {
-            if (_root == null) return;
+            if (string.IsNullOrEmpty(_root) || !Directory.Exists(_root)) return;
 
-            long now = Environment.TickCount64;
-            if (now < _next) return;
-            _next = now + IntervalMs;
-
-            if (Hooks.Playing && !Hooks.GameSceneAlive()) Hooks.Playing = false;
-
-            if (!ModCore.Registered && ModCore.HasImported) return;
-
-            Dictionary<string, (long Ticks, long Length)> current = Scan();
-            if (current == null) return;
-
-            if (Same(current, _applied))
-            {
-                _pending = null;
-                return;
-            }
-
-            if (_pending == null || !Same(current, _pending))
-            {
-                _pending = current;
-                return;
-            }
-
-            if (Hooks.Playing) return;
-            if (!SongCatalog.TryGetAssets(out IntPtr songData, out IntPtr packData)) return;
-
-            Apply(songData, packData, current);
-        }
-
-        /// <summary>Every folder and file under the charts root, with the stamps watched.</summary>
-        private static Dictionary<string, (long Ticks, long Length)> Scan()
-        {
-            var map = new Dictionary<string, (long Ticks, long Length)>(StringComparer.Ordinal);
-            if (string.IsNullOrEmpty(_root) || !Directory.Exists(_root)) return map;
-
-            string[] folders;
             try
             {
-                folders = Directory.GetDirectories(_root);
+                var watcher = new FileSystemWatcher(_root)
+                {
+                    IncludeSubdirectories = true,
+                    NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName |
+                                   NotifyFilters.LastWrite | NotifyFilters.Size,
+                };
+                watcher.Changed += (s, e) => MarkDirty();
+                watcher.Created += (s, e) => MarkDirty();
+                watcher.Deleted += (s, e) => MarkDirty();
+                watcher.Renamed += (s, e) => MarkDirty();
+                watcher.Error += (s, e) => MarkDirty();
+                watcher.EnableRaisingEvents = true;
+                _watcher = watcher;
             }
             catch (Exception e)
             {
-                Diagnostics.Warn($"the {ChartsFolder} folder could not be listed: {Diagnostics.Describe(e)}");
-                return map;
-            }
-
-            foreach (string folder in folders)
-            {
-                map[folder] = (-1, 0);
-                AddFiles(map, folder);
-
-                string[] songs;
-                try
-                {
-                    songs = Directory.GetDirectories(folder);
-                }
-                catch (Exception)
-                {
-                    continue;
-                }
-
-                // A pack root that is currently empty still has to notice a song folder appearing.
-                map[folder + "/*"] = (songs.Length, 0);
-                if (songs.Length == 0 || !ChartInfoReader.IsPackFolder(folder)) continue;
-
-                foreach (string song in songs)
-                {
-                    map[song] = (-1, 0);
-                    AddFiles(map, song);
-                }
-            }
-
-            return map;
-        }
-
-        /// <summary>Adds one folder's files to the watched stamps.</summary>
-        private static void AddFiles(Dictionary<string, (long Ticks, long Length)> map, string folder)
-        {
-            string[] files;
-            try
-            {
-                files = Directory.GetFiles(folder);
-            }
-            catch (Exception)
-            {
-                return;
-            }
-
-            foreach (string file in files)
-            {
-                try
-                {
-                    var info = new FileInfo(file);
-                    map[file] = (info.LastWriteTimeUtc.Ticks, info.Length);
-                }
-                catch (Exception)
-                {
-                }
+                Diagnostics.Warn($"the charts watcher could not be started: {Diagnostics.Describe(e)}");
             }
         }
 
-        private static bool Same(Dictionary<string, (long Ticks, long Length)> left,
-                                 Dictionary<string, (long Ticks, long Length)> right)
+        /// <summary>Stops watching the charts folder.</summary>
+        internal static void Stop()
         {
-            if (left == null || right == null) return false;
-            if (left.Count != right.Count) return false;
+            FileSystemWatcher watcher = _watcher;
+            _watcher = null;
+            if (watcher == null) return;
 
-            foreach (KeyValuePair<string, (long Ticks, long Length)> pair in left)
-            {
-                if (!right.TryGetValue(pair.Key, out (long Ticks, long Length) value)) return false;
-                if (value != pair.Value) return false;
-            }
+            watcher.EnableRaisingEvents = false;
+            watcher.Dispose();
+        }
 
-            return true;
+        private static void MarkDirty()
+        {
+            Interlocked.Exchange(ref _readyAt, Environment.TickCount64 + IntervalMs);
+            _dirty = true;
+        }
+
+        /// <summary>Applies pending chart folder changes.</summary>
+        internal static void Poll()
+        {
+            if (Hooks.Playing && !Hooks.GameSceneAlive()) Hooks.Playing = false;
+            if (!_dirty || _root == null) return;
+            if (Environment.TickCount64 < Volatile.Read(ref _readyAt)) return;
+            if (Hooks.Playing) return;
+
+            if (!ModCore.Registered && ModCore.HasImported) return;
+            if (!SongCatalog.TryGetAssets(out IntPtr songData, out IntPtr packData)) return;
+
+            _dirty = false;
+            Apply(songData, packData);
         }
 
         /// <summary>Rebuilds the model from disk and puts it into the live tables.</summary>
-        private static void Apply(IntPtr songData, IntPtr packData,
-                                  Dictionary<string, (long Ticks, long Length)> stamps)
+        private static void Apply(IntPtr songData, IntPtr packData)
         {
             try
             {
@@ -162,18 +96,18 @@ namespace InFalsusChartLoader
                     return;
                 }
 
-                List<IntPtr> retired = ForgetChangedPictures(stamps);
+                List<IntPtr> retired = ForgetChangedPictures();
 
                 var skipped = new List<string>();
                 ChartLibrary.ImportResult imported = ChartLibrary.Import(_root, ModCore.Validate, skipped);
+                ModCore.BuildPictures(imported.Songs, imported.Packs);
                 List<ChartInfo> songs = imported.Songs;
                 foreach (string folder in skipped)
                     Diagnostics.Error($"'{folder}' was not loaded");
 
                 var seen = new HashSet<string>(StringComparer.Ordinal);
                 HashSet<string> shippedNames = SongCatalog.ShippedNames();
-                var final = new List<ChartInfo>(songs.Count);
-                var audio = new Dictionary<string, AudioCodec.Prepared>(StringComparer.Ordinal);
+                var candidates = new List<ChartInfo>(songs.Count);
 
                 foreach (ChartInfo info in songs)
                 {
@@ -185,31 +119,32 @@ namespace InFalsusChartLoader
                         continue;
                     }
 
-                    if (!AudioCatalog.Prepare(info.SongPath, out AudioCodec.Prepared prepared, out _))
-                    {
-                        Diagnostics.Error($"'{info.Name}' was left out: the audio file could not be read");
-                        continue;
-                    }
-
-                    audio[info.BaseName] = prepared;
-                    final.Add(info);
+                    candidates.Add(info);
                 }
+
+                var preparedAudio = new AudioCodec.Prepared[candidates.Count];
+                Parallel.For(0, candidates.Count, ModCore.ParallelOptions,
+                    i => AudioCatalog.Prepare(candidates[i].SongPath, out preparedAudio[i], out _));
 
                 var oldSlots = new List<KeyValuePair<ushort, ChartInfo>>(SongCatalog.ById);
                 oldSlots.Sort((left, right) => left.Key.CompareTo(right.Key));
 
-                var ready = new List<ChartInfo>(final.Count);
-                foreach (ChartInfo info in final)
-                {
-                    if (!AudioCatalog.Adopt(info.BaseName, audio[info.BaseName], out _))
-                    {
-                        Diagnostics.Error($"'{info.Name}' was left out: its audio could not be registered");
-                        continue;
-                    }
-                    ready.Add(info);
-                }
+                int validCount = 0;
+                for (int i = 0; i < preparedAudio.Length; i++)
+                    if (preparedAudio[i] != null) validCount++;
+                StreamingAssets.EnsureCapacity(validCount);
 
-                final = ready;
+                var final = new List<ChartInfo>(validCount);
+                for (int i = 0; i < candidates.Count; i++)
+                {
+                    ChartInfo info = candidates[i];
+                    if (preparedAudio[i] == null)
+                        Diagnostics.Error($"'{info.Name}' was left out: the audio file could not be read");
+                    else if (!AudioCatalog.Adopt(info.BaseName, preparedAudio[i], out _))
+                        Diagnostics.Error($"'{info.Name}' was left out: its audio could not be registered");
+                    else
+                        final.Add(info);
+                }
 
                 int added = 0;
                 int removed = 0;
@@ -261,16 +196,11 @@ namespace InFalsusChartLoader
 #if DEBUG
                 PackButtonProbe.Snapshot("structure returned");
 #endif
-                SongSelectRefresh.RefreshDisplayedPack();
-                SongSelectRefresh.RefreshPackOutline();
-#if DEBUG
-                PackButtonProbe.Snapshot("pack refresh returned");
-#endif
                 Hooks.RefreshHub();
 
                 HashSet<IntPtr> livePictures = JacketCatalog.LiveMaterials();
                 livePictures.UnionWith(BackgroundCatalog.LiveMaterials());
-                foreach (IntPtr material in retired)
+                foreach (IntPtr material in new HashSet<IntPtr>(retired))
                 {
                     if (livePictures.Contains(material)) continue;
                     JacketFactory.Release(material);
@@ -281,25 +211,64 @@ namespace InFalsusChartLoader
 
                 Diagnostics.Load($"charts reloaded: +{added} ~{updated} -{removed}");
 
-                _applied = Scan();
-                _pending = null;
+                _mediaStamps = StampMedia(final, imported.Packs);
             }
             catch (Exception e)
             {
                 Diagnostics.Error($"the chart reload failed: {Diagnostics.Describe(e)}");
             }
+            finally
+            {
+                JacketFactory.ClearDecoded();
+            }
+        }
+
+        /// <summary>Media file stamps for loaded songs and packs.</summary>
+        private static Dictionary<string, (long Ticks, long Length)> StampMedia(
+            List<ChartInfo> songs, List<PackManifest> packs)
+        {
+            var stamps = new Dictionary<string, (long Ticks, long Length)>(StringComparer.OrdinalIgnoreCase);
+
+            void Add(string[] paths)
+            {
+                if (paths == null) return;
+                foreach (string path in paths)
+                    if (!string.IsNullOrEmpty(path) && !stamps.ContainsKey(path))
+                        stamps[path] = FileStamp(path);
+            }
+
+            foreach (ChartInfo info in songs)
+            {
+                Add(info.JacketPaths);
+                Add(info.BackgroundPaths);
+            }
+            foreach (PackManifest pack in packs)
+                Add(pack.JacketPaths);
+
+            return stamps;
+        }
+
+        private static (long Ticks, long Length) FileStamp(string path)
+        {
+            try
+            {
+                var info = new FileInfo(path);
+                return info.Exists ? (info.LastWriteTimeUtc.Ticks, info.Length) : (-1, -1);
+            }
+            catch (Exception)
+            {
+                return (-1, -1);
+            }
         }
 
         /// <summary>Drops cached pictures whose files changed, and answers what to release.</summary>
-        private static List<IntPtr> ForgetChangedPictures(Dictionary<string, (long Ticks, long Length)> stamps)
+        private static List<IntPtr> ForgetChangedPictures()
         {
             var retired = new List<IntPtr>();
 
-            foreach (KeyValuePair<string, (long Ticks, long Length)> pair in stamps)
+            foreach (KeyValuePair<string, (long Ticks, long Length)> pair in _mediaStamps)
             {
-                if (_applied != null && _applied.TryGetValue(pair.Key, out (long Ticks, long Length) old) &&
-                    old == pair.Value)
-                    continue;
+                if (FileStamp(pair.Key) == pair.Value) continue;
 
                 string extension = Path.GetExtension(pair.Key).ToLowerInvariant();
                 if (extension == ".png")

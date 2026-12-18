@@ -32,24 +32,12 @@ namespace InFalsusChartLoader
                 return false;
             }
 
-            byte[] prologue = Prologue(target);
-            _apply = new NativeHook<ApplyFn>
-            {
-                Target = target,
-                Detour = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, ushort, byte, int, IntPtr, byte>)&MnDetour,
-            };
-            _apply.Attach();
-            _applyTramp = _apply.Trampoline;
-            Diagnostics.Info("SongSelectScene._MN hooked");
-            return Landed(Hook.SongSelectApply, target, prologue);
+            return Attach(Hook.SongSelectApply, target,
+                          (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, ushort, byte, int, IntPtr, byte>)&MnDetour,
+                          out _apply, out _applyTramp);
         }
 
-        private static void DetachSongSelect()
-        {
-            _apply?.Detach();
-            _apply = null;
-            _applyTramp = null;
-        }
+        private static void DetachSongSelect() => Detach(ref _apply, ref _applyTramp);
 
         /// <summary>Records the selection and widens a difficulty change to a picture reload.</summary>
         [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
@@ -115,24 +103,12 @@ namespace InFalsusChartLoader
                 return false;
             }
 
-            byte[] prologue = Prologue(target);
-            _state = new NativeHook<DifficultyStateFn>
-            {
-                Target = target,
-                Detour = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, byte, byte, IntPtr, byte>)&DifficultyDetour,
-            };
-            _state.Attach();
-            _stateTramp = _state.Trampoline;
-            Diagnostics.Info("_NH._UoA hooked");
-            return Landed(Hook.DifficultyState, target, prologue);
+            return Attach(Hook.DifficultyState, target,
+                          (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, byte, byte, IntPtr, byte>)&DifficultyDetour,
+                          out _state, out _stateTramp);
         }
 
-        private static void DetachDifficultyState()
-        {
-            _state?.Detach();
-            _state = null;
-            _stateTramp = null;
-        }
+        private static void DetachDifficultyState() => Detach(ref _state, ref _stateTramp);
 
         [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
         private static byte DifficultyDetour(IntPtr save, IntPtr access, IntPtr songInfo, byte difficulty,

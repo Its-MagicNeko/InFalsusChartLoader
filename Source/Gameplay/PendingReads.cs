@@ -127,8 +127,8 @@ namespace InFalsusChartLoader
 
                 Il2CppInterop.Runtime.IL2CPP.il2cpp_runtime_class_init(setClass);
 
-                _remove = MethodOn(setClass, "Remove", 1, out _removeInfo);
-                _contains = MethodOn(setClass, "Contains", 1, out _containsInfo);
+                _remove = MethodCode(setClass, "Remove", 1, out _removeInfo);
+                _contains = MethodCode(setClass, "Contains", 1, out _containsInfo);
                 if (_remove == IntPtr.Zero || _contains == IntPtr.Zero)
                 {
 #if DEBUG
@@ -169,26 +169,11 @@ namespace InFalsusChartLoader
         private static bool _warned;
 #endif
 
-        /// <summary>A method by name and parameter count, with its MethodInfo.</summary>
-        private static IntPtr MethodOn(IntPtr klass, string name, int parameters, out IntPtr methodInfo)
+        /// <summary>Native entry point of a method.</summary>
+        private static IntPtr MethodCode(IntPtr klass, string name, int parameters, out IntPtr methodInfo)
         {
-            methodInfo = IntPtr.Zero;
-
-            IntPtr iter = IntPtr.Zero;
-            IntPtr method;
-            while ((method = Il2CppInterop.Runtime.IL2CPP.il2cpp_class_get_methods(klass, ref iter)) != IntPtr.Zero)
-            {
-                if (Il2CppInterop.Runtime.IL2CPP.il2cpp_method_get_name_(method) != name) continue;
-                if ((int)Il2CppInterop.Runtime.IL2CPP.il2cpp_method_get_param_count(method) != parameters) continue;
-
-                IntPtr code = *(IntPtr*)method;
-                if (code == IntPtr.Zero) continue;
-
-                methodInfo = method;
-                return code;
-            }
-
-            return IntPtr.Zero;
+            methodInfo = MethodResolver.MethodOn(klass, name, parameters);
+            return methodInfo == IntPtr.Zero ? IntPtr.Zero : *(IntPtr*)methodInfo;
         }
 
         /// <summary>Calls one of those methods.</summary>

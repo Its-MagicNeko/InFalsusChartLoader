@@ -40,15 +40,6 @@ namespace InFalsusChartLoader
                 : -1;
 #endif
 
-        /// <summary>Prepares a song's audio and assigns it an index.</summary>
-        internal static bool Add(string baseName, string path, out string reason)
-        {
-            reason = null;
-
-            if (!Prepare(path, out AudioCodec.Prepared audio, out reason)) return false;
-            return Adopt(baseName, audio, out reason);
-        }
-
         /// <summary>Reads and transforms a file without registering it.</summary>
         internal static bool Prepare(string path, out AudioCodec.Prepared audio, out string reason) =>
             (audio = AudioCodec.Load(path, out reason)) != null;

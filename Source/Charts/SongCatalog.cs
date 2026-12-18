@@ -112,9 +112,12 @@ namespace InFalsusChartLoader
         internal static bool UsesGamePictures(ushort id) =>
             LivePacks.TryGetValue(id, out PackManifest pack) && pack.UseGamePictures;
 
+        private static int _gamePicturePackId = int.MinValue;
+
         /// <summary>The shipped In Falsus pack whose pictures the root pack requests.</summary>
         internal static int GamePicturePackId()
         {
+            if (_gamePicturePackId != int.MinValue) return _gamePicturePackId;
             if (!TryGetAssets(out _, out IntPtr packData)) return -1;
 
             IntPtr packs = Memory.Ptr(packData + PackDataPacks);
@@ -125,7 +128,7 @@ namespace InFalsusChartLoader
             {
                 IntPtr row = packs + Offsets.Runtime.ArrayDataOffset + i * PackInfoSize;
                 if (Memory.Text(Memory.Ptr(row + PackInfoSlug)) == "all")
-                    return Memory.U16(row + PackInfoId);
+                    return _gamePicturePackId = Memory.U16(row + PackInfoId);
             }
 
             Diagnostics.Error("the In Falsus pack could not be found; its pictures cannot be supplied");
@@ -149,12 +152,19 @@ namespace InFalsusChartLoader
             foreach (ushort id in ids) yield return id;
         }
 
-        /// <summary>The song ids this run handed out.</summary>
-        internal static readonly HashSet<ushort> CustomSongIds = new HashSet<ushort>();
-
-        /// <summary>The same songs, by id, with their `if` file data.</summary>
+        /// <summary>Custom songs by song id.</summary>
         internal static readonly Dictionary<ushort, ChartInfo> ById =
             new Dictionary<ushort, ChartInfo>();
+
+        private static readonly Dictionary<string, ushort> ByBaseName =
+            new Dictionary<string, ushort>(StringComparer.Ordinal);
+
+        /// <summary>Song id for a custom song base name.</summary>
+        internal static bool TryIdOf(string baseName, out ushort id)
+        {
+            id = 0;
+            return baseName != null && ByBaseName.TryGetValue(baseName, out id);
+        }
 
         /// <summary>Which difficulty each song's illustrator entry currently shows.</summary>
         private static readonly Dictionary<ushort, int> IllustratorShown = new Dictionary<ushort, int>();
@@ -172,6 +182,10 @@ namespace InFalsusChartLoader
                 if (DifficultyFlags[i] == flag) return i;
             return -1;
         }
+
+        /// <summary>A difficulty flag different from <paramref name="flag"/>.</summary>
+        internal static byte OtherDifficultyFlag(byte flag) =>
+            flag == DifficultyFlags[0] ? DifficultyFlags[1] : DifficultyFlags[0];
 
         private static int _songDataField = int.MinValue;
         private static int _packDataField = int.MinValue;
@@ -315,94 +329,110 @@ namespace InFalsusChartLoader
 
             IntPtr titleTemplate = FirstReadings(oldSongs, oldCount);
 
-            List<PackGroup> groups = BuildGroups(packData, charts, packs);
-            if (groups == null) return 0;
-
-            if (!PackSetup.ApplyPackAssets(packs))
+            _buildingHandles = new List<IntPtr>();
+            try
             {
-                Diagnostics.Error("the custom packs could not be given their rows; the custom songs were " +
-                                  "not added");
-                return 0;
+                List<PackGroup> groups = BuildGroups(packData, charts, packs);
+                if (groups == null) return 0;
+
+                if (!PackSetup.ApplyPackAssets(packs))
+                {
+                    Diagnostics.Error("the custom packs could not be given their rows; the custom songs were " +
+                                      "not added");
+                    return 0;
+                }
+
+                var placement = new Dictionary<ChartInfo, (PackGroup Group, int Index)>();
+                foreach (PackGroup group in groups)
+                    for (int i = 0; i < group.Songs.Count; i++)
+                        placement[group.Songs[i]] = (group, i);
+
+                if (!GrowAvailability(songData, newCount)) return 0;
+
+                IntPtr songs = Root(NewArray(oldSongs, newCount));
+                if (songs == IntPtr.Zero) return 0;
+
+                int stride = SongInfoSize;
+                long shippedBytes = (long)shipped * stride;
+                if (shippedBytes > 0)
+                {
+                    Buffer.MemoryCopy((void*)(oldSongs + Offsets.Runtime.ArrayDataOffset),
+                                      (void*)(songs + Offsets.Runtime.ArrayDataOffset),
+                                      shippedBytes, shippedBytes);
+                }
+
+                ChartCatalog.Reset();
+                JacketCatalog.BeginRebuild();
+
+                for (int i = 0; i < charts.Count; i++)
+                {
+                    int id = shipped + i;
+                    IntPtr slot = (IntPtr)((long)songs + Offsets.Runtime.ArrayDataOffset + (long)id * stride);
+
+                    Buffer.MemoryCopy((void*)(oldSongs + Offsets.Runtime.ArrayDataOffset), (void*)slot,
+                                      stride, stride);
+
+                    Memory.WritePtr(slot + SongInfoTitleReading, BuildReadings(titleTemplate, charts[i].Names));
+                    Memory.WritePtr(slot + SongInfoArtistReading, Str(charts[i].Composer));
+
+                    Memory.WriteU16(slot + SongInfoId, (ushort)id);
+                    Memory.WritePtr(slot + SongInfoBaseName, Str(charts[i].BaseName));
+
+                    Memory.WriteF32(slot + SongInfoPreviewStart, charts[i].PreviewStart);
+                    Memory.WriteF32(slot + SongInfoPreviewEnd, charts[i].PreviewEnd);
+
+                    Memory.WriteI32(slot + SongInfoRewardStyle, RewardStyleSupress);
+
+                    IntPtr chartInfos = BuildCharts(chartTemplate, charts[i]);
+                    Memory.WritePtr(slot + SongInfoCharts, chartInfos);
+                    JacketCatalog.RegisterCharts(chartInfos, charts[i]);
+
+                    Diagnostics.Info($"probe: rebuild slot={id} songId={Memory.U16(slot + SongInfoId)} " +
+                                     $"charts=0x{chartInfos.ToInt64():X} base='{charts[i].BaseName}'");
+
+                    if (placement.TryGetValue(charts[i], out (PackGroup group, int index) at))
+                        WriteSongId(at.group.SongIds, at.index, (ushort)id);
+                }
+
+                Memory.WritePtr(songData + SongDataAllSongs, songs);
+
+                ById.Clear();
+                ByBaseName.Clear();
+                IllustratorShown.Clear();
+
+                for (int i = 0; i < charts.Count; i++)
+                {
+                    ushort id = (ushort)(shipped + i);
+                    ById[id] = charts[i];
+                    ByBaseName[charts[i].BaseName] = id;
+                    ChartCatalog.Adopt(charts[i]);
+                }
+
+                if (!WritePackTable(packData, groups)) return 0;
+
+                for (int i = 0; i < charts.Count; i++)
+                {
+                    int id = shipped + i;
+                    PackSetup.SetSongText(PackSetup.SongText.Title, id, charts[i].Names);
+                    PackSetup.SetSongText(PackSetup.SongText.Artist, id, charts[i].Composer);
+                    PackSetup.SetSongText(PackSetup.SongText.Illustrator, id, IllustratorOf(charts[i], 0));
+                }
+
+                Refresh(songData);
+
+                _retiredHandles.AddRange(_activeHandles);
+                _activeHandles = _buildingHandles;
+                _buildingHandles = null;
+                return charts.Count;
             }
-
-            var placement = new Dictionary<ChartInfo, (PackGroup Group, int Index)>();
-            foreach (PackGroup group in groups)
-                for (int i = 0; i < group.Songs.Count; i++)
-                    placement[group.Songs[i]] = (group, i);
-
-            if (!GrowAvailability(songData, newCount)) return 0;
-
-            IntPtr songs = Root(NewArray(oldSongs, newCount));
-            if (songs == IntPtr.Zero) return 0;
-
-            int stride = SongInfoSize;
-            long shippedBytes = (long)shipped * stride;
-            if (shippedBytes > 0)
+            finally
             {
-                Buffer.MemoryCopy((void*)(oldSongs + Offsets.Runtime.ArrayDataOffset),
-                                  (void*)(songs + Offsets.Runtime.ArrayDataOffset),
-                                  shippedBytes, shippedBytes);
+                if (_buildingHandles != null)
+                {
+                    ReleaseHandles(_buildingHandles);
+                    _buildingHandles = null;
+                }
             }
-
-            ChartCatalog.Reset();
-            JacketCatalog.BeginRebuild();
-
-            for (int i = 0; i < charts.Count; i++)
-            {
-                int id = shipped + i;
-                IntPtr slot = (IntPtr)((long)songs + Offsets.Runtime.ArrayDataOffset + (long)id * stride);
-
-                Buffer.MemoryCopy((void*)(oldSongs + Offsets.Runtime.ArrayDataOffset), (void*)slot,
-                                  stride, stride);
-
-                Memory.WritePtr(slot + SongInfoTitleReading, BuildReadings(titleTemplate, charts[i].Names));
-                Memory.WritePtr(slot + SongInfoArtistReading, Str(charts[i].Composer));
-
-                Memory.WriteU16(slot + SongInfoId, (ushort)id);
-                Memory.WritePtr(slot + SongInfoBaseName, Str(charts[i].BaseName));
-
-                Memory.WriteF32(slot + SongInfoPreviewStart, charts[i].PreviewStart);
-                Memory.WriteF32(slot + SongInfoPreviewEnd, charts[i].PreviewEnd);
-
-                Memory.WriteI32(slot + SongInfoRewardStyle, RewardStyleSupress);
-
-                IntPtr chartInfos = BuildCharts(chartTemplate, charts[i]);
-                Memory.WritePtr(slot + SongInfoCharts, chartInfos);
-                JacketCatalog.RegisterCharts(chartInfos, charts[i]);
-
-                Diagnostics.Info($"probe: rebuild slot={id} songId={Memory.U16(slot + SongInfoId)} " +
-                                 $"charts=0x{chartInfos.ToInt64():X} base='{charts[i].BaseName}'");
-
-                if (placement.TryGetValue(charts[i], out (PackGroup group, int index) at))
-                    WriteSongId(at.group.SongIds, at.index, (ushort)id);
-            }
-
-            Memory.WritePtr(songData + SongDataAllSongs, songs);
-
-            CustomSongIds.Clear();
-            ById.Clear();
-            IllustratorShown.Clear();
-
-            for (int i = 0; i < charts.Count; i++)
-            {
-                int id = shipped + i;
-                CustomSongIds.Add((ushort)id);
-                ById[(ushort)id] = charts[i];
-                ChartCatalog.Adopt(charts[i]);
-            }
-
-            if (!WritePackTable(packData, groups)) return 0;
-
-            for (int i = 0; i < charts.Count; i++)
-            {
-                int id = shipped + i;
-                PackSetup.SetSongText(PackSetup.SongText.Title, id, charts[i].Names);
-                PackSetup.SetSongText(PackSetup.SongText.Artist, id, charts[i].Composer);
-                PackSetup.SetSongText(PackSetup.SongText.Illustrator, id, IllustratorOf(charts[i], 0));
-            }
-
-            Refresh(songData);
-            return charts.Count;
         }
 
         /// <summary>One pack row while the custom pack table is being rebuilt.</summary>
@@ -881,7 +911,8 @@ namespace InFalsusChartLoader
                                   (void*)(grown + Offsets.Runtime.ArrayDataOffset), bytes, bytes);
             }
 
-            return Root(grown);
+            Il2CppInterop.Runtime.IL2CPP.il2cpp_gchandle_new(grown, false);
+            return grown;
         }
 
         /// <summary>An array of the same element type as <paramref name="like"/>, empty.</summary>
@@ -910,12 +941,30 @@ namespace InFalsusChartLoader
         private static IntPtr Str(string text) =>
             Root(Il2CppInterop.Runtime.IL2CPP.ManagedStringToIl2Cpp(text));
 
+        private static List<IntPtr> _activeHandles = new List<IntPtr>();
+        private static readonly List<IntPtr> _retiredHandles = new List<IntPtr>();
+        private static List<IntPtr> _buildingHandles;
+
+        /// <summary>Releases retired GC handles.</summary>
+        internal static void ReleaseRetired() => ReleaseHandles(_retiredHandles);
+
         /// <summary>Keeps a mod-created IL2CPP object alive while the game holds it.</summary>
         private static IntPtr Root(IntPtr value)
         {
             if (value != IntPtr.Zero)
-                Il2CppInterop.Runtime.IL2CPP.il2cpp_gchandle_new(value, false);
+            {
+                IntPtr handle = Il2CppInterop.Runtime.IL2CPP.il2cpp_gchandle_new(value, false);
+                if (handle != IntPtr.Zero && _buildingHandles != null)
+                    _buildingHandles.Add(handle);
+            }
             return value;
+        }
+
+        private static void ReleaseHandles(List<IntPtr> handles)
+        {
+            foreach (IntPtr handle in handles)
+                Il2CppInterop.Runtime.IL2CPP.il2cpp_gchandle_free(handle);
+            handles.Clear();
         }
     }
 }

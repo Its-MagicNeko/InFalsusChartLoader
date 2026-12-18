@@ -203,13 +203,13 @@ namespace InFalsusChartLoader
             if (!SyncOne(sceneAssets, dataAssets, seen)) return false;
             if (!SyncOne(prefabAssets, dataAssets, seen)) return false;
             if (!SyncOne(largeAssets, dataAssets, seen)) return false;
-            if (!SyncButtonVisuals(SongSelectRefresh.Scene())) return false;
+            if (!SyncButtonVisuals(SongSelectRefresh.Scene(), seen)) return false;
 
             return true;
         }
 
         /// <summary>Gives the song-select pack button the same row the song-select scene uses.</summary>
-        internal static bool SyncButtonVisuals(IntPtr scene)
+        private static bool SyncButtonVisuals(IntPtr scene, HashSet<IntPtr> seen)
         {
             if (!Memory.LooksLikeObject(scene)) return true;
             if (SongCatalog.CustomPackCount == 0) return true;
@@ -228,7 +228,7 @@ namespace InFalsusChartLoader
             if (!Memory.LooksLikeObject(button)) return true;
 
             IntPtr buttonAssets = Memory.Ptr(button + assetsField);
-            return SyncOne(buttonAssets, dataAssets, new HashSet<IntPtr>());
+            return SyncOne(buttonAssets, dataAssets, seen);
         }
 
         /// <summary>Copies the mod's rows into one pack-screen visual table.</summary>
@@ -497,31 +497,11 @@ namespace InFalsusChartLoader
             if (_mappingOffset != int.MinValue) return _mappingOffset;
 
             IntPtr klass = Il2CppInterop.Runtime.IL2CPP.il2cpp_object_get_class(typeMapping);
-            if (klass != IntPtr.Zero)
+            int offset = FieldResolver.FieldOn(klass, "Mapping");
+            if (offset > 0)
             {
-                IntPtr field = Il2CppInterop.Runtime.IL2CPP.il2cpp_class_get_field_from_name(klass, "Mapping");
-                if (field != IntPtr.Zero)
-                {
-                    int offset = (int)Il2CppInterop.Runtime.IL2CPP.il2cpp_field_get_offset(field);
-                    if (offset > 0)
-                    {
-                        Diagnostics.Info($"StringTypeMapping.Mapping is at 0x{offset:X}");
-                        return _mappingOffset = offset;
-                    }
-                }
-            }
-
-            foreach (var entry in InteropTypeIndex.ByName())
-            {
-                if (!entry.Key.Contains("StringTypeMapping")) continue;
-                if (entry.Key.IndexOf('`') >= 0) continue;
-
-                int offset = FieldResolver.Lookup(entry.Key, "Mapping");
-                if (offset > 0)
-                {
-                    Diagnostics.Info($"StringTypeMapping.Mapping is at 0x{offset:X} (via {entry.Key})");
-                    return _mappingOffset = offset;
-                }
+                Diagnostics.Info($"StringTypeMapping.Mapping is at 0x{offset:X}");
+                return _mappingOffset = offset;
             }
 
             Diagnostics.Error("StringTypeMapping.Mapping could not be found on its own class in this " +
@@ -529,46 +509,42 @@ namespace InFalsusChartLoader
             return _mappingOffset = -1;
         }
 
+        private static readonly Dictionary<IntPtr, IntPtr> SetItemMethods = new Dictionary<IntPtr, IntPtr>();
+
         /// <summary>Writes one entry in the text table.</summary>
         private static unsafe bool Insert(IntPtr table, int packId, string[] names)
         {
             ushort id = (ushort)packId;
 
-            byte[] raw = new byte[TextMappingValuesSize];
-            fixed (byte* values = raw)
+            byte* values = stackalloc byte[TextMappingValuesSize];
+            *(IntPtr*)(values + ValueEnglish) = Il2CppInterop.Runtime.IL2CPP.ManagedStringToIl2Cpp(names[2]);
+            *(IntPtr*)(values + ValueJapanese) = Il2CppInterop.Runtime.IL2CPP.ManagedStringToIl2Cpp(names[3]);
+            *(IntPtr*)(values + ValueKorean) = Il2CppInterop.Runtime.IL2CPP.ManagedStringToIl2Cpp(names[4]);
+            *(IntPtr*)(values + ValueTraditionalChinese) = Il2CppInterop.Runtime.IL2CPP.ManagedStringToIl2Cpp(names[1]);
+            *(IntPtr*)(values + ValueSimplifiedChinese) = Il2CppInterop.Runtime.IL2CPP.ManagedStringToIl2Cpp(names[0]);
+
+            IntPtr* args = stackalloc IntPtr[2];
+            args[0] = (IntPtr)(&id);
+            args[1] = (IntPtr)values;
+
+            IntPtr dictClass = Il2CppInterop.Runtime.IL2CPP.il2cpp_object_get_class(table);
+            if (!SetItemMethods.TryGetValue(dictClass, out IntPtr setItem))
             {
-                IntPtr simplified = Il2CppInterop.Runtime.IL2CPP.ManagedStringToIl2Cpp(names[0]);
-                IntPtr traditional = Il2CppInterop.Runtime.IL2CPP.ManagedStringToIl2Cpp(names[1]);
-                IntPtr english = Il2CppInterop.Runtime.IL2CPP.ManagedStringToIl2Cpp(names[2]);
-                IntPtr japanese = Il2CppInterop.Runtime.IL2CPP.ManagedStringToIl2Cpp(names[3]);
-                IntPtr korean = Il2CppInterop.Runtime.IL2CPP.ManagedStringToIl2Cpp(names[4]);
+                setItem = MethodResolver.MethodOn(dictClass, "set_Item", 2);
+                if (setItem != IntPtr.Zero) SetItemMethods[dictClass] = setItem;
+            }
+            if (setItem == IntPtr.Zero)
+            {
+                Diagnostics.Warn("the pack name table has no setter; the custom pack will have no name");
+                return false;
+            }
 
-                *(IntPtr*)(values + ValueEnglish) = english;
-                *(IntPtr*)(values + ValueJapanese) = japanese;
-                *(IntPtr*)(values + ValueKorean) = korean;
-                *(IntPtr*)(values + ValueTraditionalChinese) = traditional;
-                *(IntPtr*)(values + ValueSimplifiedChinese) = simplified;
-
-                IntPtr* args = stackalloc IntPtr[2];
-                args[0] = (IntPtr)(&id);
-                args[1] = (IntPtr)values;
-
-                IntPtr dictClass = Il2CppInterop.Runtime.IL2CPP.il2cpp_object_get_class(table);
-                IntPtr setItem = Il2CppInterop.Runtime.IL2CPP.il2cpp_class_get_method_from_name(
-                    dictClass, "set_Item", 2);
-                if (setItem == IntPtr.Zero)
-                {
-                    Diagnostics.Warn("the pack name table has no setter; the custom pack will have no name");
-                    return false;
-                }
-
-                IntPtr raised = IntPtr.Zero;
-                Il2CppInterop.Runtime.IL2CPP.il2cpp_runtime_invoke(setItem, table, (void**)args, ref raised);
-                if (raised != IntPtr.Zero)
-                {
-                    Diagnostics.Warn($"writing the pack name raised: {Raised.Text(raised)}");
-                    return false;
-                }
+            IntPtr raised = IntPtr.Zero;
+            Il2CppInterop.Runtime.IL2CPP.il2cpp_runtime_invoke(setItem, table, (void**)args, ref raised);
+            if (raised != IntPtr.Zero)
+            {
+                Diagnostics.Warn($"writing the pack name raised: {Raised.Text(raised)}");
+                return false;
             }
 
             return true;
