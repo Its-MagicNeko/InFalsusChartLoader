@@ -7,7 +7,7 @@ namespace InFalsusChartLoader
     /// <summary>Coordinates chart import, hook installation, song/pack registration, and shutdown.</summary>
     internal static class ModCore
     {
-        internal const string Version = "0.4.0";
+        internal const string Version = "0.5.0";
 
         internal static readonly ParallelOptions ParallelOptions = new()
         {
