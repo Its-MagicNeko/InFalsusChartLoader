@@ -194,6 +194,7 @@ namespace InFalsusChartLoader
             if (tupleSize <= 0) return "the chart tuple size could not be read";
 
             byte[] scratch = new byte[tupleSize];
+            var icp1ByDiff = new byte[ChartInfo.Difficulties][];
             for (int d = 0; d < ChartInfo.Difficulties; d++)
             {
                 if (info.NoChart[d]) continue;
@@ -208,15 +209,25 @@ namespace InFalsusChartLoader
                     return $"difficulty {d} could not be read: {Diagnostics.Describe(e)}";
                 }
 
+                byte[] icp1 = ChartCodec.PrepareIcp1(bytes, info.ChartNames[d]);
+                icp1ByDiff[d] = icp1;
+
                 unsafe
                 {
                     fixed (byte* tuple = scratch)
                     {
-                        if (!ChartCodec.TryDecode(bytes, info.ChartNames[d], (IntPtr)tuple, out string reason))
+                        if (!ChartCodec.TryDecode(icp1, info.ChartNames[d], (IntPtr)tuple, out string reason))
                             return $"difficulty {d}: {reason}";
                     }
                 }
             }
+
+            if (!ShaderCatalog.TryPrepare(info, icp1ByDiff, out ShaderSong shaders, out string shaderErr))
+            {
+                Diagnostics.Error($"'{info.FolderName}': {shaderErr}");
+                return shaderErr;
+            }
+            info.Shaders = shaders;
 
             return null;
         }

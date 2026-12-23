@@ -42,6 +42,7 @@ namespace InFalsusChartLoader
 #endif
                         return result;
                     }
+                    ShaderRuntime.ClearPending();
                 }
                 catch (Exception e)
                 {

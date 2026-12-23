@@ -51,6 +51,7 @@ namespace InFalsusChartLoader
                 try
                 {
                     VideoBackground.Hold();
+                    ShaderRuntime.Hold();
                 }
                 catch (Exception e)
                 {

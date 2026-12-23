@@ -229,6 +229,7 @@ namespace InFalsusChartLoader
                 taken.Add(chart.BaseName);
                 admitted.Add(chart);
                 ChartCatalog.Adopt(chart);
+                ShaderCatalog.Adopt(chart);
             }
 
             return admitted;
@@ -287,6 +288,8 @@ namespace InFalsusChartLoader
                 }
 
                 ChartCatalog.Reset();
+                ShaderCatalog.Reset();
+                ShaderD3D11.RetireAllPixelShaders();
                 JacketCatalog.BeginRebuild();
 
                 int suppress = EnsureRewardStyleSupress();
@@ -334,6 +337,7 @@ namespace InFalsusChartLoader
                     ById[id] = charts[i];
                     ByBaseName[charts[i].BaseName] = id;
                     ChartCatalog.Adopt(charts[i]);
+                    ShaderCatalog.Adopt(charts[i]);
                 }
 
                 if (!WritePackTable(packData, groups)) return 0;

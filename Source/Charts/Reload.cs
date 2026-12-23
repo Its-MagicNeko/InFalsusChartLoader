@@ -166,6 +166,7 @@ namespace InFalsusChartLoader
                 retired.AddRange(JacketCatalog.DrainRetired());
                 retired.AddRange(BackgroundCatalog.DrainRetired());
                 AudioCatalog.Prune(keep);
+                ShaderCatalog.Prune(keep);
 
                 CustomResults.Prepare();
                 CustomResults.MigrateAndSave();

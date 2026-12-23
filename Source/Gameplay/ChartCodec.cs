@@ -62,6 +62,18 @@ namespace InFalsusChartLoader
             return true;
         }
 
+        internal static byte[] PrepareIcp1(byte[] bytes, string seed)
+        {
+#if IF_SPC_API
+            if (!StartsWithIcp1(bytes))
+            {
+                if_spc_api.Conversion conversion = if_spc_api.Converter.Convert(bytes, seed);
+                if (conversion.Ok) return conversion.Output;
+            }
+#endif
+            return bytes;
+        }
+
         internal static bool TryDecode(byte[] bytes, string seed, IntPtr tuple, out string reason)
         {
             reason = null;
@@ -74,13 +86,7 @@ namespace InFalsusChartLoader
                 return false;
             }
 
-#if IF_SPC_API
-            if (!StartsWithIcp1(bytes))
-            {
-                if_spc_api.Conversion conversion = if_spc_api.Converter.Convert(bytes, seed);
-                if (conversion.Ok) bytes = conversion.Output;
-            }
-#endif
+            bytes = PrepareIcp1(bytes, seed);
 
             IntPtr name = IL2CPP.ManagedStringToIl2Cpp(seed);
             if (name == IntPtr.Zero)

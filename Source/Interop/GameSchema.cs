@@ -220,6 +220,32 @@ namespace InFalsusChartLoader
         internal static int CoroutineWaitBoolOffset { get; private set; } = -1;
 #endif
 
+        internal static IntPtr RraInstanceField { get; private set; }
+        internal static int RraAnalogGlitchFieldOffset { get; private set; } = -1;
+        internal static int AnalogGlitchPassFieldOffset { get; private set; } = -1;
+        internal static IntPtr AnalogGlitchRecordRg { get; private set; }
+        internal static IntPtr CmdDrawProcedural7 { get; private set; }
+        internal static IntPtr ContextGetCameraData { get; private set; }
+        internal static IntPtr ContextGetResourceData { get; private set; }
+        internal static IntPtr CamDataIsPreviewCamera { get; private set; }
+        internal static int CamDataCameraOffset { get; private set; } = -1;
+        internal static int CamDataDescriptorOffset { get; private set; } = -1;
+        internal static IntPtr CameraCompareTag { get; private set; }
+        internal static IntPtr ResourceIsBackBuffer { get; private set; }
+        internal static IntPtr ResourceGetActiveColor { get; private set; }
+        internal static IntPtr ResourceSetCameraColor { get; private set; }
+        internal static IntPtr RtdSetDepthBits { get; private set; }
+        internal static IntPtr UrpCreateRgTexture { get; private set; }
+        internal static IntPtr BlitParamsCtor { get; private set; }
+        internal static IntPtr RgAddBlitPass { get; private set; }
+        internal static IntPtr BlitterGetMaterial { get; private set; }
+        internal static int RtdSize { get; private set; } = -1;
+        internal static int TextureHandleSize { get; private set; } = -1;
+        internal static int BlitParamsSize { get; private set; } = -1;
+        internal static int TexDimTex2D { get; private set; } = -1;
+        internal static int FilterBilinear { get; private set; } = -1;
+        internal static int WrapClamp { get; private set; } = -1;
+
         private static bool _initialized;
 
         internal static void EnsureInitialized()
@@ -238,6 +264,7 @@ namespace InFalsusChartLoader
             ResolveChartSystem();
             ResolveConstrained2D();
             ResolveCoreSceneAndInput();
+            ResolveShaderPipeline();
         }
 
         private static void ResolveKnownClasses()
@@ -1510,5 +1537,114 @@ namespace InFalsusChartLoader
 
         private static bool IsGenericTypeNamed(IntPtr klass, string name) =>
             klass != IntPtr.Zero && string.Equals(IL2CPP.il2cpp_class_get_name_(klass), name, StringComparison.Ordinal);
+
+        private static void ResolveShaderPipeline()
+        {
+            IntPtr rra = InteropTypeIndex.ResolveOptional("ifapp.Game.Common.Rendering.RuntimeRendererFeaturesAccess");
+            if (rra != IntPtr.Zero)
+            {
+                RraInstanceField = IL2CPP.il2cpp_class_get_field_from_name(rra, "Instance");
+                IntPtr arrField = IL2CPP.il2cpp_class_get_field_from_name(rra, "analogGlitchEffectRenderFeature");
+                if (arrField != IntPtr.Zero) RraAnalogGlitchFieldOffset = RuntimeOffsets.FieldOffset(rra, arrField);
+            }
+
+            IntPtr glitch = InteropTypeIndex.ResolveOptional("AnalogGlitchRendererFeature");
+            if (glitch != IntPtr.Zero)
+            {
+                IntPtr passField = IL2CPP.il2cpp_class_get_field_from_name(glitch, "pass");
+                if (passField != IntPtr.Zero) AnalogGlitchPassFieldOffset = RuntimeOffsets.FieldOffset(glitch, passField);
+            }
+
+            IntPtr glitchPass = InteropTypeIndex.ResolveOptional("AnalogGlitchRendererFeature.AnalogGlitchPass");
+            if (glitchPass != IntPtr.Zero)
+                AnalogGlitchRecordRg = MethodResolver.MethodOn(glitchPass, "RecordRenderGraph", 2);
+
+            IntPtr cmdBuf = InteropTypeIndex.ResolveOptional("UnityEngine.Rendering.CommandBuffer");
+            if (cmdBuf != IntPtr.Zero)
+                CmdDrawProcedural7 = MethodResolver.MethodOn(cmdBuf, "DrawProcedural", 7);
+
+            IntPtr ctxClass = InteropTypeIndex.ResolveOptional("UnityEngine.Rendering.ContextContainer");
+            IntPtr camData = InteropTypeIndex.ResolveOptional("UnityEngine.Rendering.Universal.UniversalCameraData");
+            IntPtr resData = InteropTypeIndex.ResolveOptional("UnityEngine.Rendering.Universal.UniversalResourceData");
+            if (ctxClass != IntPtr.Zero)
+            {
+                IntPtr getDef = MethodResolver.MethodOn(ctxClass, "Get", 0);
+                if (getDef != IntPtr.Zero && camData != IntPtr.Zero)
+                    ContextGetCameraData = MethodResolver.InflatedMethod(ctxClass, getDef, "ContextContainer.Get<UniversalCameraData>", camData);
+                if (getDef != IntPtr.Zero && resData != IntPtr.Zero)
+                    ContextGetResourceData = MethodResolver.InflatedMethod(ctxClass, getDef, "ContextContainer.Get<UniversalResourceData>", resData);
+            }
+
+            if (camData != IntPtr.Zero)
+            {
+                IntPtr camField = IL2CPP.il2cpp_class_get_field_from_name(camData, "camera");
+                if (camField != IntPtr.Zero) CamDataCameraOffset = RuntimeOffsets.FieldOffset(camData, camField);
+                IntPtr descField = IL2CPP.il2cpp_class_get_field_from_name(camData, "cameraTargetDescriptor");
+                if (descField != IntPtr.Zero) CamDataDescriptorOffset = RuntimeOffsets.FieldOffset(camData, descField);
+                CamDataIsPreviewCamera = MethodResolver.MethodOn(camData, "get_isPreviewCamera", 0);
+            }
+
+            IntPtr component = InteropTypeIndex.ResolveOptional("UnityEngine.Component");
+            if (component != IntPtr.Zero)
+            {
+                foreach (IntPtr m in MethodsOf(component))
+                {
+                    if (MethodName(m) == "CompareTag" && ParamCount(m) == 1 && ParamClass(m, 0) == _string)
+                    {
+                        CameraCompareTag = m;
+                        break;
+                    }
+                }
+            }
+
+            if (resData != IntPtr.Zero)
+            {
+                ResourceIsBackBuffer = MethodResolver.MethodOn(resData, "get_isActiveTargetBackBuffer", 0);
+                ResourceGetActiveColor = MethodResolver.MethodOn(resData, "get_activeColorTexture", 0);
+                ResourceSetCameraColor = MethodResolver.MethodOn(resData, "set_cameraColor", 1);
+            }
+
+            IntPtr rtd = InteropTypeIndex.ResolveOptional("UnityEngine.RenderTextureDescriptor");
+            if (rtd != IntPtr.Zero)
+            {
+                RtdSize = RuntimeOffsets.ValueSize(rtd);
+                RtdSetDepthBits = MethodResolver.MethodOn(rtd, "set_depthBufferBits", 1);
+            }
+
+            IntPtr texHandle = InteropTypeIndex.ResolveOptional("UnityEngine.Rendering.RenderGraphModule.TextureHandle");
+            if (texHandle != IntPtr.Zero) TextureHandleSize = RuntimeOffsets.ValueSize(texHandle);
+
+            IntPtr urp = InteropTypeIndex.ResolveOptional("UnityEngine.Rendering.Universal.UniversalRenderer");
+            if (urp != IntPtr.Zero)
+                UrpCreateRgTexture = MethodResolver.MethodOn(urp, "CreateRenderGraphTexture", 6);
+
+            IntPtr blitParams = InteropTypeIndex.ResolveOptional("UnityEngine.Rendering.RenderGraphModule.Util.RenderGraphUtils.BlitMaterialParameters");
+            if (blitParams != IntPtr.Zero)
+            {
+                BlitParamsSize = RuntimeOffsets.ValueSize(blitParams);
+                BlitParamsCtor = MethodResolver.MethodOn(blitParams, ".ctor", 4);
+            }
+
+            IntPtr rgUtils = InteropTypeIndex.ResolveOptional("UnityEngine.Rendering.RenderGraphModule.Util.RenderGraphUtils");
+            if (rgUtils != IntPtr.Zero && blitParams != IntPtr.Zero)
+            {
+                foreach (IntPtr m in MethodsOf(rgUtils))
+                {
+                    if (MethodName(m) == "AddBlitPass" && ParamCount(m) == 6 && ParamClass(m, 1) == blitParams)
+                    {
+                        RgAddBlitPass = m;
+                        break;
+                    }
+                }
+            }
+
+            IntPtr blitter = InteropTypeIndex.ResolveOptional("UnityEngine.Rendering.Blitter");
+            if (blitter != IntPtr.Zero)
+                BlitterGetMaterial = MethodResolver.MethodOn(blitter, "GetBlitMaterial", 2);
+
+            TexDimTex2D = RuntimeOffsets.EnumValue(InteropTypeIndex.ResolveOptional("UnityEngine.Rendering.TextureDimension"), "Tex2D");
+            FilterBilinear = RuntimeOffsets.EnumValue(InteropTypeIndex.ResolveOptional("UnityEngine.FilterMode"), "Bilinear");
+            WrapClamp = RuntimeOffsets.EnumValue(InteropTypeIndex.ResolveOptional("UnityEngine.TextureWrapMode"), "Clamp");
+        }
     }
 }

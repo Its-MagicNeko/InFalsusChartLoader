@@ -48,6 +48,7 @@ namespace InFalsusChartLoader
 
             try
             {
+                ShaderRuntime.OnGameSceneDestroy(self);
                 VideoBackground.Stop();
                 ReleaseBackgroundClone();
             }
@@ -80,6 +81,7 @@ namespace InFalsusChartLoader
             {
                 try
                 {
+                    ShaderRuntime.Activate(self);
                     VideoBackground.Restart();
                 }
                 catch (Exception e)

@@ -50,6 +50,9 @@ namespace InFalsusChartLoader
 
             if (!decoded && !ChartCodec.Empty(tuple)) return false;
 
+            if (decoded) ShaderRuntime.Arm(info.BaseName, difficulty);
+            else ShaderRuntime.ClearPending();
+
             if (GameSchema.ChartResultSourceTextOffset >= 0)
                 *(IntPtr*)(result + GameSchema.ChartResultSourceTextOffset) = IntPtr.Zero;
             return true;

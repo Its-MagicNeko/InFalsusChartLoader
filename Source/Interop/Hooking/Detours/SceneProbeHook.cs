@@ -113,6 +113,8 @@ namespace InFalsusChartLoader
                 catch (Exception e) { ReleaseFailed(e); }
                 try { SongCatalog.ReleaseRetired(); }
                 catch (Exception e) { ReleaseFailed(e); }
+                try { ShaderD3D11.ReleaseRetired(); }
+                catch (Exception e) { ReleaseFailed(e); }
             }
 
 #if DEBUG

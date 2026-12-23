@@ -129,4 +129,56 @@
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
     </PackageReference>
   </ItemGroup>
+
+  <!-- Native GLSL-to-HLSL translator built in an isolated staging dir and embedded compressed. -->
+  <PropertyGroup>
+    <NagaSrcDir>$(MSBuildThisFileDirectory)Native\ifcl_naga</NagaSrcDir>
+    <NagaTargetDir>$(MSBuildThisFileDirectory)obj\ifcl_naga</NagaTargetDir>
+    <NagaStageDir>$(NagaTargetDir)\crate</NagaStageDir>
+    <NagaDll>$(NagaTargetDir)\release\ifcl_naga.dll</NagaDll>
+    <NagaGz>$(NagaTargetDir)\ifcl_naga.dll.gz</NagaGz>
+  </PropertyGroup>
+
+  <UsingTask TaskName="GzipFile" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)\Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <Source ParameterType="System.String" Required="true" />
+      <Destination ParameterType="System.String" Required="true" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System.IO" />
+      <Using Namespace="System.IO.Compression" />
+      <Code Type="Fragment" Language="cs">
+        <![CDATA[
+          Directory.CreateDirectory(Path.GetDirectoryName(Destination));
+          using var input = File.OpenRead(Source);
+          using var output = File.Create(Destination);
+          using var gz = new GZipStream(output, CompressionLevel.Optimal);
+          input.CopyTo(gz);
+        ]]>
+      </Code>
+    </Task>
+  </UsingTask>
+
+  <Target Name="BuildIfclNaga"
+          Inputs="$(NagaSrcDir)\Cargo.toml;$(NagaSrcDir)\src\lib.rs"
+          Outputs="$(NagaGz)">
+    <RemoveDir Directories="$(NagaStageDir)" />
+    <MakeDir Directories="$(NagaStageDir)\src" />
+    <Copy SourceFiles="$(NagaSrcDir)\Cargo.toml" DestinationFiles="$(NagaStageDir)\Cargo.toml" />
+    <Copy SourceFiles="$(NagaSrcDir)\src\lib.rs" DestinationFiles="$(NagaStageDir)\src\lib.rs" />
+    <Exec Command="cargo build --release --manifest-path &quot;$(NagaStageDir)\Cargo.toml&quot; --target-dir &quot;$(NagaTargetDir)&quot;" />
+    <GzipFile Source="$(NagaDll)" Destination="$(NagaGz)" />
+    <RemoveDir Directories="$(NagaStageDir);$(NagaTargetDir)\release" />
+    <Delete Files="$(NagaTargetDir)\.rustc_info.json;$(NagaTargetDir)\CACHEDIR.TAG" />
+  </Target>
+
+  <Target Name="IncludeIfclNagaResource" DependsOnTargets="BuildIfclNaga" BeforeTargets="AssignTargetPaths">
+    <ItemGroup>
+      <EmbeddedResource Include="$(NagaGz)" LogicalName="ifcl_naga.dll.gz" />
+    </ItemGroup>
+  </Target>
+
+  <Target Name="CleanIfclNaga" AfterTargets="Clean">
+    <RemoveDir Directories="$(NagaTargetDir)" />
+  </Target>
 </Project>

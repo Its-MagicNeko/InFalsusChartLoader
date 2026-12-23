@@ -59,5 +59,8 @@ namespace InFalsusChartLoader
 
         /// <summary>The name the game requests this song's charts under.</summary>
         internal string BaseName;
+
+        /// <summary>Compiled shader.json overlays for this song, or null when absent.</summary>
+        internal ShaderSong Shaders;
     }
 }

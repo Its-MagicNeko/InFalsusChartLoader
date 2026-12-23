@@ -51,6 +51,7 @@ namespace InFalsusChartLoader
             Count(InstallPlayGate());
             Count(InstallSceneSwitch());
             Count(InstallHub());
+            Count(ShaderRuntime.Install());
 
             Installed = installed;
             Attempted = attempted;
@@ -62,6 +63,7 @@ namespace InFalsusChartLoader
 
         internal static void Uninstall()
         {
+            ShaderRuntime.Uninstall();
             DetachHub();
             DetachSceneSwitch();
             DetachPlayGate();
@@ -109,7 +111,7 @@ namespace InFalsusChartLoader
             return bytes;
         }
 
-        private static bool Patched(IntPtr target, byte[] prologue)
+        internal static bool Patched(IntPtr target, byte[] prologue)
         {
             if (target == IntPtr.Zero || prologue == null) return false;
             for (int i = 0; i < prologue.Length; i++)
