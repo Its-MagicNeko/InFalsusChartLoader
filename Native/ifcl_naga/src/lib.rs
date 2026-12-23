@@ -8,26 +8,23 @@ use naga::valid::{Capabilities, ValidationFlags, Validator};
 use naga::{ResourceBinding, ShaderStage};
 
 /// Translates a GLSL 450 fragment shader into SM 5.0 HLSL.
-/// Returns 0 on success, 1 on buffer-too-small, or negative on compile error.
+/// Returns 0 on success with an allocated HLSL buffer, or negative with an allocated error buffer.
+/// Free any non-null output buffer via ifcl_free_buf.
 #[no_mangle]
 pub unsafe extern "C" fn ifcl_glsl_to_hlsl(
     src_ptr: *const u8,
     src_len: usize,
-    out_ptr: *mut u8,
-    out_cap: usize,
+    out_ptr: *mut *mut u8,
     out_len: *mut usize,
-    err_ptr: *mut u8,
-    err_cap: usize,
-    err_len: *mut usize,
 ) -> i32 {
+    if !out_ptr.is_null() {
+        *out_ptr = std::ptr::null_mut();
+    }
     if !out_len.is_null() {
         *out_len = 0;
     }
-    if !err_len.is_null() {
-        *err_len = 0;
-    }
     if src_ptr.is_null() {
-        write_bytes(b"null shader source", err_ptr, err_cap, err_len);
+        write_alloc(b"null shader source", out_ptr, out_len);
         return -1;
     }
 
@@ -35,39 +32,40 @@ pub unsafe extern "C" fn ifcl_glsl_to_hlsl(
     let source = match str::from_utf8(bytes) {
         Ok(s) => s,
         Err(e) => {
-            write_bytes(e.to_string().as_bytes(), err_ptr, err_cap, err_len);
+            write_alloc(e.to_string().as_bytes(), out_ptr, out_len);
             return -2;
         }
     };
 
     match translate(source) {
         Ok(hlsl_src) => {
-            let out_bytes = hlsl_src.as_bytes();
-            if !out_len.is_null() {
-                *out_len = out_bytes.len();
-            }
-            if out_ptr.is_null() || out_bytes.len() > out_cap {
-                return 1;
-            }
-            std::ptr::copy_nonoverlapping(out_bytes.as_ptr(), out_ptr, out_bytes.len());
+            write_alloc(hlsl_src.as_bytes(), out_ptr, out_len);
             0
         }
         Err(msg) => {
-            write_bytes(msg.as_bytes(), err_ptr, err_cap, err_len);
+            write_alloc(msg.as_bytes(), out_ptr, out_len);
             -3
         }
     }
 }
 
-unsafe fn write_bytes(msg: &[u8], dst: *mut u8, cap: usize, len_out: *mut usize) {
-    if !len_out.is_null() {
-        *len_out = msg.len();
+/// Frees a buffer previously allocated by ifcl_glsl_to_hlsl.
+#[no_mangle]
+pub unsafe extern "C" fn ifcl_free_buf(ptr: *mut u8, len: usize) {
+    if !ptr.is_null() && len > 0 {
+        let _ = Box::from_raw(std::ptr::slice_from_raw_parts_mut(ptr, len));
     }
-    if dst.is_null() || cap == 0 {
+}
+
+unsafe fn write_alloc(data: &[u8], out_ptr: *mut *mut u8, out_len: *mut usize) {
+    if !out_len.is_null() {
+        *out_len = data.len();
+    }
+    if out_ptr.is_null() || data.is_empty() {
         return;
     }
-    let n = msg.len().min(cap);
-    std::ptr::copy_nonoverlapping(msg.as_ptr(), dst, n);
+    let boxed: Box<[u8]> = data.to_vec().into_boxed_slice();
+    *out_ptr = Box::into_raw(boxed) as *mut u8;
 }
 
 fn translate(source: &str) -> Result<String, String> {

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
 using System.Reflection;
@@ -11,6 +12,48 @@ namespace InFalsusChartLoader
     internal static unsafe class ShaderCompiler
     {
         private const string ResourceName = "ifcl_naga.dll.gz";
+
+        private const uint D3DCompileOptLevel3 = 1u << 15;
+        private const uint D3DNamePosition = 1;
+        private const int VtblUnknownRelease = 2;
+        private const int VtblBlobGetBufferPointer = 3;
+        private const int VtblBlobGetBufferSize = 4;
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct DxbcHeader
+        {
+            internal uint FourCc;
+            internal fixed byte Digest[16];
+            internal ushort Major;
+            internal ushort Minor;
+            internal uint TotalSize;
+            internal uint ChunkCount;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct DxbcChunkHeader
+        {
+            internal byte C0;
+            internal byte C1;
+            internal byte C2;
+            internal byte C3;
+            internal uint ChunkSize;
+            internal uint ElementCount;
+            internal uint Reserved;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct DxbcSignatureElement
+        {
+            internal uint NameOffset;
+            internal uint SemanticIndex;
+            internal uint SystemValueType;
+            internal uint ComponentType;
+            internal uint Register;
+            internal byte Mask;
+            internal byte ReadWriteMask;
+            internal ushort Unused;
+        }
 
         private const string GlslPreamble =
             "#version 450\n" +
@@ -45,7 +88,10 @@ namespace InFalsusChartLoader
             "#line 1\n";
 
         private static readonly object NagaLock = new();
-        private static delegate* unmanaged[Cdecl]<byte*, nuint, byte*, nuint, nuint*, byte*, nuint, nuint*, int> _glslToHlsl;
+        private static readonly object CacheLock = new();
+        private static readonly Dictionary<(bool IsHlsl, string Source), CompiledShader> ShaderCache = new();
+        private static delegate* unmanaged[Cdecl]<byte*, nuint, byte**, nuint*, int> _glslToHlsl;
+        private static delegate* unmanaged[Cdecl]<byte*, nuint, void> _freeBuf;
         private static string _nagaError;
 
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
@@ -68,10 +114,14 @@ namespace InFalsusChartLoader
             out IntPtr ppCode,
             out IntPtr ppErrorMsgs);
 
-        internal static bool CompilePixelShader(string source, bool isHlsl, out byte[] dxbc, out string error)
+        internal static bool CompilePixelShader(string source, bool isHlsl, out CompiledShader shader, out string error)
         {
-            dxbc = null;
             error = null;
+            var key = (isHlsl, source);
+            lock (CacheLock)
+            {
+                if (ShaderCache.TryGetValue(key, out shader)) return true;
+            }
 
             string hlsl;
             if (isHlsl)
@@ -84,48 +134,70 @@ namespace InFalsusChartLoader
                     return false;
             }
 
-            return CompileHlsl(hlsl, "ps_5_0", out dxbc, out error);
+            if (!CompileHlsl(hlsl, "ps_5_0", out byte[] dxbc, out error))
+                return false;
+
+            if (!TryIsUvFirstInput(dxbc, out bool uvFirst))
+            {
+                error = "compiled shader has no input signature";
+                return false;
+            }
+
+            shader = new CompiledShader(dxbc, uvFirst);
+            lock (CacheLock)
+            {
+                ShaderCache[key] = shader;
+            }
+            return true;
         }
 
         internal static bool CompileVertexShader(string hlsl, out byte[] dxbc, out string error) =>
             CompileHlsl(hlsl, "vs_5_0", out dxbc, out error);
 
-        /// <summary>Returns false when the pixel shader binds SV_Position to input register 0.</summary>
-        internal static bool IsUvFirstInput(byte[] dxbc)
+        /// <summary>Inspects the DXBC input signature to determine whether register 0 is UV rather than SV_Position.</summary>
+        private static bool TryIsUvFirstInput(byte[] dxbc, out bool uvFirst)
         {
-            if (dxbc == null || dxbc.Length < 32) return true;
-            uint chunkCount = BitConverter.ToUInt32(dxbc, 28);
-            for (uint i = 0; i < chunkCount; i++)
-            {
-                int pos = 32 + (int)i * 4;
-                if (pos + 4 > dxbc.Length) break;
-                int off = BitConverter.ToInt32(dxbc, pos);
-                if (off < 0 || off + 16 > dxbc.Length) continue;
-                if (dxbc[off] != (byte)'I' || dxbc[off + 1] != (byte)'S' || dxbc[off + 2] != (byte)'G' || dxbc[off + 3] != (byte)'N')
-                    continue;
+            uvFirst = false;
+            if (dxbc == null || dxbc.Length < sizeof(DxbcHeader)) return false;
 
-                uint elemCount = BitConverter.ToUInt32(dxbc, off + 8);
-                for (uint j = 0; j < elemCount; j++)
+            fixed (byte* p = dxbc)
+            {
+                var header = (DxbcHeader*)p;
+                int tableEnd = sizeof(DxbcHeader) + (int)header->ChunkCount * sizeof(int);
+                if (tableEnd < sizeof(DxbcHeader) || tableEnd > dxbc.Length) return false;
+
+                int* offsets = (int*)(p + sizeof(DxbcHeader));
+                for (uint i = 0; i < header->ChunkCount; i++)
                 {
-                    int entry = off + 16 + (int)j * 24;
-                    if (entry + 24 > dxbc.Length) break;
-                    uint sysVal = BitConverter.ToUInt32(dxbc, entry + 8);
-                    uint reg = BitConverter.ToUInt32(dxbc, entry + 16);
-                    if (reg == 0) return sysVal != 1;
+                    int off = offsets[i];
+                    if (off < 0 || off + sizeof(DxbcChunkHeader) > dxbc.Length) continue;
+                    var chunk = (DxbcChunkHeader*)(p + off);
+                    if (chunk->C0 != (byte)'I' || chunk->C1 != (byte)'S' || chunk->C2 != (byte)'G' || chunk->C3 != (byte)'N')
+                        continue;
+
+                    int elemBase = off + sizeof(DxbcChunkHeader);
+                    for (uint j = 0; j < chunk->ElementCount; j++)
+                    {
+                        int entryOff = elemBase + (int)j * sizeof(DxbcSignatureElement);
+                        if (entryOff + sizeof(DxbcSignatureElement) > dxbc.Length) break;
+                        var elem = (DxbcSignatureElement*)(p + entryOff);
+                        if (elem->Register == 0)
+                        {
+                            uvFirst = elem->SystemValueType != D3DNamePosition;
+                            return true;
+                        }
+                    }
                 }
             }
-            return true;
+            return false;
         }
 
-        private static bool EnsureNaga(out string error)
+        /// <summary>Extracts and loads the embedded GLSL translator eagerly during mod startup.</summary>
+        internal static void Preload()
         {
-            if (_glslToHlsl != null) { error = null; return true; }
-            if (_nagaError != null) { error = _nagaError; return false; }
-
             lock (NagaLock)
             {
-                if (_glslToHlsl != null) { error = null; return true; }
-                if (_nagaError != null) { error = _nagaError; return false; }
+                if (_glslToHlsl != null || _nagaError != null) return;
 
                 try
                 {
@@ -133,8 +205,7 @@ namespace InFalsusChartLoader
                     if (stream == null)
                     {
                         _nagaError = "embedded GLSL compiler could not be opened";
-                        error = _nagaError;
-                        return false;
+                        return;
                     }
 
                     byte[] dllBytes;
@@ -145,38 +216,61 @@ namespace InFalsusChartLoader
                         dllBytes = ms.ToArray();
                     }
 
-                    string path = Path.Combine(Path.GetTempPath(), $"ifcl_naga_{Hash64(dllBytes):x16}.dll");
+                    string tempDir = Path.GetTempPath();
+                    string fileName = $"ifcl_naga_{Hash64(dllBytes):x16}.dll";
+                    string path = Path.Combine(tempDir, fileName);
+
+                    foreach (string old in Directory.GetFiles(tempDir, "ifcl_naga_*"))
+                    {
+                        if (string.Equals(Path.GetFileName(old), fileName, StringComparison.OrdinalIgnoreCase)) continue;
+                        try { File.Delete(old); }
+                        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                        {
+                            Diagnostics.Info($"stale GLSL compiler in use: {Path.GetFileName(old)}");
+                        }
+                    }
+
                     if (!File.Exists(path) || new FileInfo(path).Length != dllBytes.Length)
                     {
-                        try { File.WriteAllBytes(path, dllBytes); }
-                        catch (IOException) { }
+                        string tmp = $"{path}.{Environment.ProcessId}.tmp";
+                        try
+                        {
+                            File.WriteAllBytes(tmp, dllBytes);
+                            File.Move(tmp, path, overwrite: true);
+                        }
+                        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                        {
+                            try { File.Delete(tmp); }
+                            catch (IOException de) { Diagnostics.Warn($"temp cleanup failed: {Diagnostics.Describe(de)}"); }
+                            if (!File.Exists(path) || new FileInfo(path).Length != dllBytes.Length)
+                            {
+                                _nagaError = $"GLSL compiler could not be extracted: {Diagnostics.Describe(ex)}";
+                                return;
+                            }
+                        }
                     }
 
                     IntPtr lib = LoadLibraryW(path);
                     if (lib == IntPtr.Zero)
                     {
                         _nagaError = "GLSL compiler library failed to load";
-                        error = _nagaError;
-                        return false;
+                        return;
                     }
 
                     IntPtr proc = GetProcAddress(lib, "ifcl_glsl_to_hlsl");
-                    if (proc == IntPtr.Zero)
+                    IntPtr free = GetProcAddress(lib, "ifcl_free_buf");
+                    if (proc == IntPtr.Zero || free == IntPtr.Zero)
                     {
                         _nagaError = "GLSL compiler export could not be found";
-                        error = _nagaError;
-                        return false;
+                        return;
                     }
 
-                    _glslToHlsl = (delegate* unmanaged[Cdecl]<byte*, nuint, byte*, nuint, nuint*, byte*, nuint, nuint*, int>)proc;
-                    error = null;
-                    return true;
+                    _glslToHlsl = (delegate* unmanaged[Cdecl]<byte*, nuint, byte**, nuint*, int>)proc;
+                    _freeBuf = (delegate* unmanaged[Cdecl]<byte*, nuint, void>)free;
                 }
                 catch (Exception e)
                 {
                     _nagaError = $"GLSL compiler init failed: {Diagnostics.Describe(e)}";
-                    error = _nagaError;
-                    return false;
                 }
             }
         }
@@ -185,45 +279,39 @@ namespace InFalsusChartLoader
         {
             hlsl = null;
             error = null;
-            if (!EnsureNaga(out error)) return false;
-
-            byte[] src = Encoding.UTF8.GetBytes(glsl);
-            byte[] outBuf = new byte[Math.Max(8192, src.Length * 4)];
-            byte[] errBuf = new byte[4096];
-
-            for (int attempt = 0; attempt < 2; attempt++)
+            if (_glslToHlsl == null || _freeBuf == null)
             {
-                nuint outLen = 0;
-                nuint errLen = 0;
-                int rc;
-                fixed (byte* pSrc = src)
-                fixed (byte* pOut = outBuf)
-                fixed (byte* pErr = errBuf)
-                {
-                    rc = _glslToHlsl(pSrc, (nuint)src.Length, pOut, (nuint)outBuf.Length, &outLen,
-                                     pErr, (nuint)errBuf.Length, &errLen);
-                }
-
-                if (rc == 0)
-                {
-                    hlsl = Encoding.UTF8.GetString(outBuf, 0, (int)outLen);
-                    return true;
-                }
-
-                if (rc == 1 && attempt == 0 && outLen > 0)
-                {
-                    outBuf = new byte[(int)outLen];
-                    continue;
-                }
-
-                error = errLen > 0
-                    ? Encoding.UTF8.GetString(errBuf, 0, (int)Math.Min(errLen, (nuint)errBuf.Length)).Trim()
-                    : $"GLSL translation failed ({rc})";
+                error = _nagaError ?? "GLSL compiler is not loaded";
                 return false;
             }
 
-            error = "GLSL output buffer overflow";
-            return false;
+            byte[] src = Encoding.UTF8.GetBytes(glsl);
+            byte* outPtr = null;
+            nuint outLen = 0;
+            try
+            {
+                int rc;
+                fixed (byte* pSrc = src)
+                    rc = _glslToHlsl(pSrc, (nuint)src.Length, &outPtr, &outLen);
+
+                string text = outPtr != null && outLen > 0
+                    ? Encoding.UTF8.GetString(outPtr, (int)outLen)
+                    : null;
+
+                if (rc == 0)
+                {
+                    hlsl = text ?? string.Empty;
+                    return true;
+                }
+
+                error = !string.IsNullOrWhiteSpace(text) ? text.Trim() : $"GLSL translation failed ({rc})";
+                return false;
+            }
+            finally
+            {
+                if (outPtr != null && outLen > 0)
+                    _freeBuf(outPtr, outLen);
+            }
         }
 
         private static bool CompileHlsl(string hlsl, string target, out byte[] dxbc, out string error)
@@ -247,7 +335,7 @@ namespace InFalsusChartLoader
                 fixed (byte* pName = name)
                 {
                     hr = D3DCompile(pSrc, (nuint)src.Length, pName, IntPtr.Zero, IntPtr.Zero,
-                                    pEntry, pProfile, 1u << 15, 0, out code, out errs);
+                                    pEntry, pProfile, D3DCompileOptLevel3, 0, out code, out errs);
                 }
 
                 if (hr != 0 || code == IntPtr.Zero)
@@ -278,8 +366,8 @@ namespace InFalsusChartLoader
         {
             if (blob == IntPtr.Zero) return null;
             IntPtr* vtbl = *(IntPtr**)blob;
-            var getPtr = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr>)vtbl[3];
-            var getSize = (delegate* unmanaged[Stdcall]<IntPtr, nuint>)vtbl[4];
+            var getPtr = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr>)vtbl[VtblBlobGetBufferPointer];
+            var getSize = (delegate* unmanaged[Stdcall]<IntPtr, nuint>)vtbl[VtblBlobGetBufferSize];
             IntPtr ptr = getPtr(blob);
             int size = (int)getSize(blob);
             if (ptr == IntPtr.Zero || size <= 0) return null;
@@ -305,7 +393,7 @@ namespace InFalsusChartLoader
         {
             if (com == IntPtr.Zero) return;
             IntPtr* vtbl = *(IntPtr**)com;
-            ((delegate* unmanaged[Stdcall]<IntPtr, uint>)vtbl[2])(com);
+            ((delegate* unmanaged[Stdcall]<IntPtr, uint>)vtbl[VtblUnknownRelease])(com);
         }
     }
 }

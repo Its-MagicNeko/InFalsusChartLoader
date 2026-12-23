@@ -340,6 +340,9 @@ namespace InFalsusChartLoader
                     ShaderCatalog.Adopt(charts[i]);
                 }
 
+                ShaderRuntime.PrepareBlit();
+                ShaderD3D11.Prewarm(ShaderCatalog.AllShaders());
+
                 if (!WritePackTable(packData, groups)) return 0;
 
                 for (int i = 0; i < charts.Count; i++)

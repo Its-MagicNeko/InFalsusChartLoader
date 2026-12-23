@@ -83,8 +83,8 @@ namespace InFalsusChartLoader
             DetachChartLoad();
         }
 
-        private static bool Attach<T>(Hook hook, IntPtr target, IntPtr detour,
-                                      out NativeHook<T> slot, out T trampoline) where T : Delegate
+        internal static bool Attach<T>(Hook hook, IntPtr target, IntPtr detour,
+                                       out NativeHook<T> slot, out T trampoline) where T : Delegate
         {
             byte[] prologue = Prologue(target);
             slot = new NativeHook<T> { Target = target, Detour = detour };
@@ -96,14 +96,14 @@ namespace InFalsusChartLoader
             return Landed(hook, target, prologue);
         }
 
-        private static void Detach<T>(ref NativeHook<T> slot, ref T trampoline) where T : Delegate
+        internal static void Detach<T>(ref NativeHook<T> slot, ref T trampoline) where T : Delegate
         {
             slot?.Detach();
             slot = null;
             trampoline = null;
         }
 
-        internal static byte[] Prologue(IntPtr target, int count = 8)
+        private static byte[] Prologue(IntPtr target, int count = 8)
         {
             if (target == IntPtr.Zero) return null;
             var bytes = new byte[count];
@@ -111,7 +111,7 @@ namespace InFalsusChartLoader
             return bytes;
         }
 
-        internal static bool Patched(IntPtr target, byte[] prologue)
+        private static bool Patched(IntPtr target, byte[] prologue)
         {
             if (target == IntPtr.Zero || prologue == null) return false;
             for (int i = 0; i < prologue.Length; i++)
@@ -165,6 +165,9 @@ namespace InFalsusChartLoader
             SlotWrite,
             SlotRead,
             SaveRequest,
+            ShaderRenderGraph,
+            ShaderDrawProcedural,
+            ShaderD3D11Draw,
         }
 
         private static bool Landed(Hook hook, IntPtr target, byte[] prologue)

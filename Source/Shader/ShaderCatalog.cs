@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Text.Json;
+using System.Threading.Tasks;
 
 namespace InFalsusChartLoader
 {
@@ -47,12 +48,6 @@ namespace InFalsusChartLoader
     {
         internal const string FileName = "shader.json";
 
-        private static readonly JsonDocumentOptions JsonOptions = new()
-        {
-            CommentHandling = JsonCommentHandling.Skip,
-            AllowTrailingCommas = true,
-        };
-
         private static readonly Dictionary<string, ShaderSong> ByBase = new(StringComparer.Ordinal);
 
         internal static void Adopt(ChartInfo info)
@@ -72,6 +67,19 @@ namespace InFalsusChartLoader
 
         internal static void Reset() => ByBase.Clear();
 
+        internal static List<CompiledShader> AllShaders()
+        {
+            var seen = new HashSet<CompiledShader>();
+            var list = new List<CompiledShader>();
+            foreach (ShaderSong song in ByBase.Values)
+                foreach (ShaderPass[] passes in song.ByDifficulty)
+                    if (passes != null)
+                        foreach (ShaderPass pass in passes)
+                            if (pass.Shader != null && seen.Add(pass.Shader))
+                                list.Add(pass.Shader);
+            return list;
+        }
+
         internal static bool TryGet(string baseName, int difficulty, out ShaderPass[] passes)
         {
             passes = null;
@@ -81,14 +89,16 @@ namespace InFalsusChartLoader
             return passes != null && passes.Length > 0;
         }
 
+        internal static bool HasFile(string folder) => File.Exists(Path.Combine(folder, FileName));
+
         /// <summary>Reads, validates, and compiles shader.json when present; returns false on any error.</summary>
-        internal static bool TryPrepare(ChartInfo info, byte[][] icp1ByDiff, out ShaderSong song, out string error)
+        internal static bool TryPrepare(ChartInfo info, ShaderTiming.ChartTimeline[] timelines,
+                                        out ShaderSong song, out string error)
         {
             song = null;
             error = null;
 
             string jsonPath = Path.Combine(info.Folder, FileName);
-            if (!File.Exists(jsonPath)) return true;
 
             string text;
             try
@@ -104,7 +114,7 @@ namespace InFalsusChartLoader
             JsonDocument document;
             try
             {
-                document = JsonDocument.Parse(text, JsonOptions);
+                document = JsonDocument.Parse(text, ChartInfoReader.JsonOptions);
             }
             catch (Exception e)
             {
@@ -122,17 +132,6 @@ namespace InFalsusChartLoader
 
             if (!ParseShaders(root, info.Folder, out Dictionary<string, CompiledShader> shaders, out error))
                 return false;
-
-            var timelines = new ShaderTiming.ChartTimeline[ChartInfo.Difficulties];
-            for (int d = 0; d < ChartInfo.Difficulties; d++)
-            {
-                if (info.NoChart[d]) continue;
-                if (!ShaderTiming.TryParseIcp1(icp1ByDiff[d], out timelines[d], out string timeErr))
-                {
-                    error = $"{FileName} difficulty {d}: {timeErr}";
-                    return false;
-                }
-            }
 
             if (!ParseTimeline(root, info, shaders, timelines, out ShaderPass[][] byDiff, out error))
                 return false;
@@ -157,13 +156,20 @@ namespace InFalsusChartLoader
             if (!folderFull.EndsWith(Path.DirectorySeparatorChar))
                 folderFull += Path.DirectorySeparatorChar;
 
-            var map = new Dictionary<string, CompiledShader>(StringComparer.Ordinal);
+            var defs = new List<(string Name, string Source, bool IsHlsl)>();
+            var seenNames = new HashSet<string>(StringComparer.Ordinal);
+
             foreach (JsonProperty prop in obj.EnumerateObject())
             {
                 string name = prop.Name;
                 if (string.IsNullOrWhiteSpace(name))
                 {
                     error = $"{FileName} \"shaders\" contains an empty name";
+                    return false;
+                }
+                if (!seenNames.Add(name))
+                {
+                    error = $"{FileName} repeats shader '{name}'";
                     return false;
                 }
 
@@ -244,13 +250,23 @@ namespace InFalsusChartLoader
                     }
                 }
 
-                if (!ShaderCompiler.CompilePixelShader(source, isHlsl, out byte[] dxbc, out string compErr))
+                defs.Add((name, source, isHlsl));
+            }
+
+            var compiled = new CompiledShader[defs.Count];
+            var errors = new string[defs.Count];
+            Parallel.For(0, defs.Count, ModCore.ParallelOptions,
+                i => ShaderCompiler.CompilePixelShader(defs[i].Source, defs[i].IsHlsl, out compiled[i], out errors[i]));
+
+            var map = new Dictionary<string, CompiledShader>(defs.Count, StringComparer.Ordinal);
+            for (int i = 0; i < defs.Count; i++)
+            {
+                if (compiled[i] == null)
                 {
-                    error = $"{FileName} shader '{name}': {compErr}";
+                    error = $"{FileName} shader '{defs[i].Name}': {errors[i]}";
                     return false;
                 }
-
-                map[name] = new CompiledShader(dxbc, ShaderCompiler.IsUvFirstInput(dxbc));
+                map[defs[i].Name] = compiled[i];
             }
 
             shaders = map;
@@ -352,7 +368,7 @@ namespace InFalsusChartLoader
             {
                 if (!Whole(el, out int d) || d < 0 || d >= ChartInfo.Difficulties)
                 {
-                    error = $"{FileName} timeline[{entryIndex}] \"difficulties\" must be 0..3";
+                    error = $"{FileName} timeline[{entryIndex}] \"difficulties\" must be 0..{ChartInfo.Difficulties - 1}";
                     return false;
                 }
                 if (info.NoChart[d])
@@ -375,7 +391,7 @@ namespace InFalsusChartLoader
             {
                 if (!Whole(sub, out int d) || d < 0 || d >= ChartInfo.Difficulties)
                 {
-                    error = $"{FileName} timeline[{entryIndex}] \"difficulties\" entries must be 0..3";
+                    error = $"{FileName} timeline[{entryIndex}] \"difficulties\" entries must be 0..{ChartInfo.Difficulties - 1}";
                     return false;
                 }
                 if (!seen.Add(d))
@@ -438,7 +454,7 @@ namespace InFalsusChartLoader
                 JsonElement ts = node[0];
                 if (ts.ValueKind != JsonValueKind.Array || ts.GetArrayLength() != 3 ||
                     !Whole(ts[0], out bars[k]) || !Whole(ts[1], out nums[k]) || !Whole(ts[2], out dens[k]) ||
-                    bars[k] < 0 || bars[k] > 100000 || nums[k] < 0 || dens[k] <= 0 || nums[k] > dens[k])
+                    bars[k] < 0 || nums[k] < 0 || dens[k] <= 0 || nums[k] > dens[k])
                 {
                     error = $"{FileName} timeline[{entryIndex}] keyframe[{k}] has an invalid [bar, num, den] timestamp";
                     return false;

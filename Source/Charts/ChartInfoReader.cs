@@ -22,7 +22,7 @@ namespace InFalsusChartLoader
         internal const string InfoFileName = "if";
 
         /// <summary>How the file is read.</summary>
-        private static readonly JsonDocumentOptions JsonOptions = new JsonDocumentOptions
+        internal static readonly JsonDocumentOptions JsonOptions = new JsonDocumentOptions
         {
             CommentHandling = JsonCommentHandling.Skip,
             AllowTrailingCommas = true,

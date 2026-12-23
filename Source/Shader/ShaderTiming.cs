@@ -3,14 +3,10 @@ using System.Collections.Generic;
 
 namespace InFalsusChartLoader
 {
-    /// <summary>Parses ICP1 timing sections and evaluates keyframed shader curves.</summary>
-    internal static class ShaderTiming
+    /// <summary>Builds chart timelines from decoded chart tuples and evaluates keyframed shader curves.</summary>
+    internal static unsafe class ShaderTiming
     {
-        private const uint Icp1Magic = 0x31504349;
-        private const int HeaderSize = 28;
-        private const int NoteRecordSize = 80;
-        private const int EventRecordSize = 32;
-        internal const double MaxChartSec = 3600.0;
+        internal const double MaxChartSec = ChartCodec.MaxChartMs * 0.001;
 
         internal readonly struct TimingEvent
         {
@@ -79,7 +75,7 @@ namespace InFalsusChartLoader
                 {
                     TimingEvent ev = _events[_evIndex++];
                     _curBpm = ev.Bpm;
-                    if (ev.Kind == 1) _curBeats = ev.Beats;
+                    if (ev.Kind == GameSchema.ChartEventMeasureKind) _curBeats = ev.Beats;
                 }
             }
 
@@ -98,19 +94,21 @@ namespace InFalsusChartLoader
 
                 double targetBeats = bar.Beats * num / den;
                 double accBeats = 0.0;
-                for (int i = 0; i < bar.Segments.Length; i++)
+                int last = bar.Segments.Length - 1;
+                for (int i = 0; i < last; i++)
                 {
                     Segment seg = bar.Segments[i];
-                    if (targetBeats <= accBeats + seg.BeatsSpan || i == bar.Segments.Length - 1)
+                    if (targetBeats <= accBeats + seg.BeatsSpan)
                     {
-                        double rem = targetBeats - accBeats;
-                        double t = seg.StartSec + rem * (60.0 / seg.Bpm);
+                        double t = seg.StartSec + (targetBeats - accBeats) * (60.0 / seg.Bpm);
                         return t > bar.EndSec ? bar.EndSec : t;
                     }
                     accBeats += seg.BeatsSpan;
                 }
 
-                return bar.EndSec;
+                Segment tail = bar.Segments[last];
+                double tailT = tail.StartSec + (targetBeats - accBeats) * (60.0 / tail.Bpm);
+                return tailT > bar.EndSec ? bar.EndSec : tailT;
             }
 
             private void AdvanceOneBar()
@@ -135,7 +133,7 @@ namespace InFalsusChartLoader
                         elapsedBeats += db;
                         segStart = ev.TimeSec;
 
-                        if (ev.Kind == 1)
+                        if (ev.Kind == GameSchema.ChartEventMeasureKind)
                         {
                             _bars.Add(new Bar(barStart, ev.TimeSec, barBeats, segs.ToArray()));
                             _curTime = ev.TimeSec;
@@ -145,7 +143,7 @@ namespace InFalsusChartLoader
                             {
                                 TimingEvent same = _events[_evIndex++];
                                 _curBpm = same.Bpm;
-                                if (same.Kind == 1) _curBeats = same.Beats;
+                                if (same.Kind == GameSchema.ChartEventMeasureKind) _curBeats = same.Beats;
                             }
                             return;
                         }
@@ -162,7 +160,7 @@ namespace InFalsusChartLoader
                     {
                         TimingEvent atEdge = _events[_evIndex++];
                         _curBpm = atEdge.Bpm;
-                        if (atEdge.Kind == 1) _curBeats = atEdge.Beats;
+                        if (atEdge.Kind == GameSchema.ChartEventMeasureKind) _curBeats = atEdge.Beats;
                     }
                     return;
                 }
@@ -171,10 +169,22 @@ namespace InFalsusChartLoader
 
         internal readonly struct EaseCurve
         {
-            private readonly byte _kind;
+            private enum Kind : byte
+            {
+                Linear, Step,
+                InQuad, OutQuad, InOutQuad,
+                InCubic, OutCubic, InOutCubic,
+                InQuart, OutQuart, InOutQuart,
+                InSine, OutSine, InOutSine,
+                InExpo, OutExpo, InOutExpo,
+                InCirc, OutCirc, InOutCirc,
+                Bezier,
+            }
+
+            private readonly Kind _kind;
             private readonly float _x1, _y1, _x2, _y2;
 
-            private EaseCurve(byte kind, float x1 = 0, float y1 = 0, float x2 = 0, float y2 = 0)
+            private EaseCurve(Kind kind, float x1 = 0, float y1 = 0, float x2 = 0, float y2 = 0)
             {
                 _kind = kind;
                 _x1 = x1; _y1 = y1; _x2 = x2; _y2 = y2;
@@ -187,26 +197,26 @@ namespace InFalsusChartLoader
 
                 switch (name.Trim().ToLowerInvariant())
                 {
-                    case "linear": curve = new EaseCurve(0); return true;
-                    case "step": curve = new EaseCurve(1); return true;
-                    case "inquad": curve = new EaseCurve(2); return true;
-                    case "outquad": curve = new EaseCurve(3); return true;
-                    case "inoutquad": curve = new EaseCurve(4); return true;
-                    case "incubic": curve = new EaseCurve(5); return true;
-                    case "outcubic": curve = new EaseCurve(6); return true;
-                    case "inoutcubic": curve = new EaseCurve(7); return true;
-                    case "inquart": curve = new EaseCurve(8); return true;
-                    case "outquart": curve = new EaseCurve(9); return true;
-                    case "inoutquart": curve = new EaseCurve(10); return true;
-                    case "insine": curve = new EaseCurve(11); return true;
-                    case "outsine": curve = new EaseCurve(12); return true;
-                    case "inoutsine": curve = new EaseCurve(13); return true;
-                    case "inexpo": curve = new EaseCurve(14); return true;
-                    case "outexpo": curve = new EaseCurve(15); return true;
-                    case "inoutexpo": curve = new EaseCurve(16); return true;
-                    case "incirc": curve = new EaseCurve(17); return true;
-                    case "outcirc": curve = new EaseCurve(18); return true;
-                    case "inoutcirc": curve = new EaseCurve(19); return true;
+                    case "linear": curve = new EaseCurve(Kind.Linear); return true;
+                    case "step": curve = new EaseCurve(Kind.Step); return true;
+                    case "inquad": curve = new EaseCurve(Kind.InQuad); return true;
+                    case "outquad": curve = new EaseCurve(Kind.OutQuad); return true;
+                    case "inoutquad": curve = new EaseCurve(Kind.InOutQuad); return true;
+                    case "incubic": curve = new EaseCurve(Kind.InCubic); return true;
+                    case "outcubic": curve = new EaseCurve(Kind.OutCubic); return true;
+                    case "inoutcubic": curve = new EaseCurve(Kind.InOutCubic); return true;
+                    case "inquart": curve = new EaseCurve(Kind.InQuart); return true;
+                    case "outquart": curve = new EaseCurve(Kind.OutQuart); return true;
+                    case "inoutquart": curve = new EaseCurve(Kind.InOutQuart); return true;
+                    case "insine": curve = new EaseCurve(Kind.InSine); return true;
+                    case "outsine": curve = new EaseCurve(Kind.OutSine); return true;
+                    case "inoutsine": curve = new EaseCurve(Kind.InOutSine); return true;
+                    case "inexpo": curve = new EaseCurve(Kind.InExpo); return true;
+                    case "outexpo": curve = new EaseCurve(Kind.OutExpo); return true;
+                    case "inoutexpo": curve = new EaseCurve(Kind.InOutExpo); return true;
+                    case "incirc": curve = new EaseCurve(Kind.InCirc); return true;
+                    case "outcirc": curve = new EaseCurve(Kind.OutCirc); return true;
+                    case "inoutcirc": curve = new EaseCurve(Kind.InOutCirc); return true;
                     default: return false;
                 }
             }
@@ -219,7 +229,7 @@ namespace InFalsusChartLoader
                 if (x1 < 0f || x1 > 1f || x2 < 0f || x2 > 1f)
                     return false;
 
-                curve = new EaseCurve(255, x1, y1, x2, y2);
+                curve = new EaseCurve(Kind.Bezier, x1, y1, x2, y2);
                 return true;
             }
 
@@ -230,31 +240,30 @@ namespace InFalsusChartLoader
 
                 switch (_kind)
                 {
-                    case 0: return t;
-                    case 1: return 0f;
-                    case 2: return t * t;
-                    case 3: return 1f - (1f - t) * (1f - t);
-                    case 4: return t < 0.5f ? 2f * t * t : 1f - MathF.Pow(-2f * t + 2f, 2f) * 0.5f;
-                    case 5: return t * t * t;
-                    case 6: return 1f - MathF.Pow(1f - t, 3f);
-                    case 7: return t < 0.5f ? 4f * t * t * t : 1f - MathF.Pow(-2f * t + 2f, 3f) * 0.5f;
-                    case 8: return t * t * t * t;
-                    case 9: return 1f - MathF.Pow(1f - t, 4f);
-                    case 10: return t < 0.5f ? 8f * t * t * t * t : 1f - MathF.Pow(-2f * t + 2f, 4f) * 0.5f;
-                    case 11: return 1f - MathF.Cos(t * MathF.PI * 0.5f);
-                    case 12: return MathF.Sin(t * MathF.PI * 0.5f);
-                    case 13: return -(MathF.Cos(MathF.PI * t) - 1f) * 0.5f;
-                    case 14: return MathF.Pow(2f, 10f * t - 10f);
-                    case 15: return 1f - MathF.Pow(2f, -10f * t);
-                    case 16: return t < 0.5f ? MathF.Pow(2f, 20f * t - 10f) * 0.5f : (2f - MathF.Pow(2f, -20f * t + 10f)) * 0.5f;
-                    case 17: return 1f - MathF.Sqrt(1f - t * t);
-                    case 18: return MathF.Sqrt(1f - (t - 1f) * (t - 1f));
-                    case 19:
-                        return t < 0.5f
-                            ? (1f - MathF.Sqrt(1f - MathF.Pow(2f * t, 2f))) * 0.5f
-                            : (MathF.Sqrt(1f - MathF.Pow(-2f * t + 2f, 2f)) + 1f) * 0.5f;
-                    case 255: return EvalBezier(t);
-                    default: return t;
+                    case Kind.Linear: return t;
+                    case Kind.Step: return 0f;
+                    case Kind.InQuad: return t * t;
+                    case Kind.OutQuad: return 1f - (1f - t) * (1f - t);
+                    case Kind.InOutQuad: { float u = -2f * t + 2f; return t < 0.5f ? 2f * t * t : 1f - u * u * 0.5f; }
+                    case Kind.InCubic: return t * t * t;
+                    case Kind.OutCubic: { float u = 1f - t; return 1f - u * u * u; }
+                    case Kind.InOutCubic: { float u = -2f * t + 2f; return t < 0.5f ? 4f * t * t * t : 1f - u * u * u * 0.5f; }
+                    case Kind.InQuart: { float t2 = t * t; return t2 * t2; }
+                    case Kind.OutQuart: { float u = 1f - t; float u2 = u * u; return 1f - u2 * u2; }
+                    case Kind.InOutQuart: { float t2 = t * t; float u = -2f * t + 2f; float u2 = u * u; return t < 0.5f ? 8f * t2 * t2 : 1f - u2 * u2 * 0.5f; }
+                    case Kind.InSine: return 1f - MathF.Cos(t * MathF.PI * 0.5f);
+                    case Kind.OutSine: return MathF.Sin(t * MathF.PI * 0.5f);
+                    case Kind.InOutSine: return -(MathF.Cos(MathF.PI * t) - 1f) * 0.5f;
+                    case Kind.InExpo: return MathF.Pow(2f, 10f * t - 10f);
+                    case Kind.OutExpo: return 1f - MathF.Pow(2f, -10f * t);
+                    case Kind.InOutExpo: return t < 0.5f ? MathF.Pow(2f, 20f * t - 10f) * 0.5f : (2f - MathF.Pow(2f, -20f * t + 10f)) * 0.5f;
+                    case Kind.InCirc: return 1f - MathF.Sqrt(1f - t * t);
+                    case Kind.OutCirc: return MathF.Sqrt(1f - (t - 1f) * (t - 1f));
+                    case Kind.InOutCirc:
+                        if (t < 0.5f) { float u = 2f * t; return (1f - MathF.Sqrt(1f - u * u)) * 0.5f; }
+                        else { float u = -2f * t + 2f; return (MathF.Sqrt(1f - u * u) + 1f) * 0.5f; }
+                    case Kind.Bezier: return EvalBezier(t);
+                    default: throw new InvalidOperationException();
                 }
             }
 
@@ -324,78 +333,89 @@ namespace InFalsusChartLoader
                 double span = end - start;
                 duration = (float)span;
                 localTime = (float)(timeSec - start);
-                progress = span > 0.0 ? (float)((timeSec - start) / span) : 0f;
+                progress = (float)((timeSec - start) / span);
 
                 int seg = 0;
                 int lastSeg = Times.Length - 2;
                 while (seg < lastSeg && timeSec >= Times[seg + 1]) seg++;
 
-                double segSpan = Times[seg + 1] - Times[seg];
-                float localT = segSpan > 0.0 ? (float)((timeSec - Times[seg]) / segSpan) : 0f;
+                float localT = (float)((timeSec - Times[seg]) / (Times[seg + 1] - Times[seg]));
                 float k = Eases[seg].Eval(localT);
                 value = Values[seg] + (Values[seg + 1] - Values[seg]) * k;
                 return true;
             }
         }
 
-        /// <summary>Parses header BPM/beats and timing events directly from an ICP1 chart buffer.</summary>
-        internal static bool TryParseIcp1(byte[] bytes, out ChartTimeline timeline, out string error)
+        /// <summary>Extracts header BPM/beats and timing events from a decoded chart tuple.</summary>
+        internal static bool TryFromTuple(IntPtr tuple, out ChartTimeline timeline, out string error)
         {
             timeline = null;
             error = null;
 
-            if (bytes == null || bytes.Length < HeaderSize)
+            if (GameSchema.ChartTupleHeaderOffset < 0 ||
+                GameSchema.ChartHeaderBpmOffset < 0 ||
+                GameSchema.ChartHeaderBeatsOffset < 0 ||
+                GameSchema.ChartTupleEventsOffset < 0 ||
+                GameSchema.ChartEventSize <= 0 ||
+                GameSchema.ChartEventTimeMsOffset < 0 ||
+                GameSchema.ChartEventKindOffset < 0 ||
+                GameSchema.ChartEventMeasureKind < 0 ||
+                GameSchema.ChartEventBpmKind < 0 ||
+                GameSchema.ChartEventBpmOffset < 0 ||
+                GameSchema.ChartEventBeatsOffset < 0)
             {
-                error = "chart data is shorter than the ICP1 header";
+                error = "chart timing layout could not be read in this build";
                 return false;
             }
 
-            uint magic = BitConverter.ToUInt32(bytes, 0);
-            ushort version = BitConverter.ToUInt16(bytes, 4);
-            ushort headerSize = BitConverter.ToUInt16(bytes, 6);
-            ushort noteSize = BitConverter.ToUInt16(bytes, 8);
-            ushort eventSize = BitConverter.ToUInt16(bytes, 10);
-            int noteCount = BitConverter.ToInt32(bytes, 12);
-            int eventCount = BitConverter.ToInt32(bytes, 16);
-
-            if (magic != Icp1Magic || version != 1 || headerSize != HeaderSize ||
-                noteSize != NoteRecordSize || eventSize != EventRecordSize ||
-                noteCount < 0 || eventCount < 0)
-            {
-                error = "chart header is not a supported ICP1 container";
-                return false;
-            }
-
-            long expectedLen = (long)HeaderSize + (long)noteCount * NoteRecordSize + (long)eventCount * EventRecordSize;
-            if (expectedLen != bytes.Length)
-            {
-                error = "chart length does not match its ICP1 header";
-                return false;
-            }
-
-            float bpm = BitConverter.ToSingle(bytes, 20);
-            float beats = BitConverter.ToSingle(bytes, 24);
+            IntPtr header = tuple + GameSchema.ChartTupleHeaderOffset;
+            float bpm = Memory.F32(header + GameSchema.ChartHeaderBpmOffset);
+            float beats = Memory.F32(header + GameSchema.ChartHeaderBeatsOffset);
             if (!float.IsFinite(bpm) || bpm <= 0f || !float.IsFinite(beats) || beats <= 0f)
             {
                 error = "chart header has non-positive BPM or beats";
                 return false;
             }
 
-            var events = new List<TimingEvent>();
-            int evOffset = HeaderSize + noteCount * NoteRecordSize;
-            for (int i = 0; i < eventCount; i++)
+            IntPtr list = Memory.Ptr(tuple + GameSchema.ChartTupleEventsOffset);
+            if (!Memory.TryList(list, out IntPtr items, out int count))
             {
-                int pos = evOffset + i * EventRecordSize;
-                int timeMs = BitConverter.ToInt32(bytes, pos + 8);
-                int kind = BitConverter.ToInt32(bytes, pos + 12);
-                if (kind != 1 && kind != 2) continue;
+                error = "chart timing event list could not be read";
+                return false;
+            }
 
-                double evBpm = BitConverter.ToDouble(bytes, pos + 16);
-                float evBeats = BitConverter.ToSingle(bytes, pos + 24);
-                if (!double.IsFinite(evBpm) || evBpm <= 0.0) continue;
-                if (kind == 1 && (!float.IsFinite(evBeats) || evBeats <= 0f)) continue;
+            int measureKind = GameSchema.ChartEventMeasureKind;
+            int bpmKind = GameSchema.ChartEventBpmKind;
+            var events = new List<TimingEvent>();
+            for (int i = 0; i < count; i++)
+            {
+                IntPtr ev = items + i * GameSchema.ChartEventSize;
+                int kind = Memory.I32(ev + GameSchema.ChartEventKindOffset);
+                if (kind != measureKind && kind != bpmKind) continue;
+
+                int timeMs = Memory.I32(ev + GameSchema.ChartEventTimeMsOffset);
+                double evBpm = *(double*)(ev + GameSchema.ChartEventBpmOffset);
+                float evBeats = Memory.F32(ev + GameSchema.ChartEventBeatsOffset);
+                if (!double.IsFinite(evBpm) || evBpm <= 0.0 ||
+                    (kind == measureKind && (!float.IsFinite(evBeats) || evBeats <= 0f)))
+                {
+                    error = "chart timing event has non-positive BPM or beats";
+                    return false;
+                }
 
                 events.Add(new TimingEvent(timeMs * 0.001, kind, evBpm, evBeats));
+            }
+
+            for (int i = 1; i < events.Count; i++)
+            {
+                TimingEvent cur = events[i];
+                int j = i - 1;
+                while (j >= 0 && events[j].TimeSec > cur.TimeSec)
+                {
+                    events[j + 1] = events[j];
+                    j--;
+                }
+                if (j + 1 != i) events[j + 1] = cur;
             }
 
             timeline = new ChartTimeline(bpm, beats, events.ToArray());

@@ -8,8 +8,6 @@ namespace InFalsusChartLoader
     /// <summary>Records active chart shader overlays into URP RenderGraph right before the pause modal layer.</summary>
     internal static unsafe class ShaderRuntime
     {
-        private const int MaxActivePerFrame = 64;
-
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate void RecordRenderGraphFn(IntPtr self, IntPtr renderGraph, IntPtr frameData, IntPtr methodInfo);
 
@@ -34,14 +32,15 @@ namespace InFalsusChartLoader
 
         private static IntPtr _sentinelMaterial;
         private static IntPtr _sentinelHandle;
-        private static IntPtr _mainCameraTag;
-        private static IntPtr _mainCameraTagHandle;
+        private static int _blitPassIndex = -1;
         private static IntPtr _passName;
         private static IntPtr _passNameHandle;
         private static IntPtr _emptyStr;
         private static IntPtr _emptyStrHandle;
 
-        private static readonly int[] Fifo = new int[MaxActivePerFrame];
+        private static int[] _fifo = Array.Empty<int>();
+        private static int[] _activeIndices = Array.Empty<int>();
+        private static ShaderD3D11.ShaderParams[] _activeParams = Array.Empty<ShaderD3D11.ShaderParams>();
         private static int _fifoHead;
         private static int _fifoTail;
 
@@ -51,7 +50,7 @@ namespace InFalsusChartLoader
         private static delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr> _getCameraDataFn;
         private static delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr> _getResourceDataFn;
         private static delegate* unmanaged[Cdecl]<IntPtr, IntPtr, byte> _getIsPreviewCameraFn;
-        private static delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, byte> _compareTagFn;
+        private static delegate* unmanaged[Cdecl]<IntPtr, IntPtr> _getMainCameraFn;
         private static delegate* unmanaged[Cdecl]<IntPtr, IntPtr, byte> _getIsBackBufferFn;
         private static delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, IntPtr> _getActiveColorFn;
         private static delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, void> _setCameraColorFn;
@@ -60,6 +59,7 @@ namespace InFalsusChartLoader
         private static delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, IntPtr, int, IntPtr, void> _blitParamsCtorFn;
         private static delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, byte, IntPtr, int, IntPtr, IntPtr> _addBlitPassFn;
         private static delegate* unmanaged[Cdecl]<int, byte, IntPtr, IntPtr> _getBlitMatFn;
+        private static delegate* unmanaged[Cdecl]<IntPtr, int, IntPtr, void> _setHideFlagsFn;
 
         internal static bool Install()
         {
@@ -75,12 +75,18 @@ namespace InFalsusChartLoader
                 return false;
             }
 
-            bool okRg = Attach(rgTarget,
-                               (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, IntPtr, void>)&RecordRenderGraphDetour,
-                               out _rgHook, out _rgTramp);
-            bool okDp = Attach(dpTarget,
-                               (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, int, int, int, int, IntPtr, IntPtr, void>)&DrawProceduralDetour,
-                               out _drawProcHook, out _drawProcTramp);
+            _passName = IL2CPP.ManagedStringToIl2Cpp("IFCL Shader");
+            Root(ref _passNameHandle, _passName);
+            _emptyStr = IL2CPP.ManagedStringToIl2Cpp(string.Empty);
+            Root(ref _emptyStrHandle, _emptyStr);
+            PrepareBlit();
+
+            bool okRg = Hooks.Attach(Hooks.Hook.ShaderRenderGraph, rgTarget,
+                                     (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, IntPtr, void>)&RecordRenderGraphDetour,
+                                     out _rgHook, out _rgTramp);
+            bool okDp = Hooks.Attach(Hooks.Hook.ShaderDrawProcedural, dpTarget,
+                                     (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, int, int, int, int, IntPtr, IntPtr, void>)&DrawProceduralDetour,
+                                     out _drawProcHook, out _drawProcTramp);
 
             if (!okRg || !okDp)
             {
@@ -93,13 +99,8 @@ namespace InFalsusChartLoader
 
         internal static void Uninstall()
         {
-            _drawProcHook?.Detach();
-            _drawProcHook = null;
-            _drawProcTramp = null;
-
-            _rgHook?.Detach();
-            _rgHook = null;
-            _rgTramp = null;
+            Hooks.Detach(ref _drawProcHook, ref _drawProcTramp);
+            Hooks.Detach(ref _rgHook, ref _rgTramp);
 
             ShaderD3D11.Uninstall();
 
@@ -109,6 +110,7 @@ namespace InFalsusChartLoader
             ClearHold();
             _cachedAccessInstance = IntPtr.Zero;
             _targetPass = IntPtr.Zero;
+            _blitPassIndex = -1;
 
             if (_sentinelMaterial != IntPtr.Zero)
             {
@@ -116,10 +118,9 @@ namespace InFalsusChartLoader
                 _sentinelMaterial = IntPtr.Zero;
             }
             FreeHandle(ref _sentinelHandle);
-            FreeHandle(ref _mainCameraTagHandle);
             FreeHandle(ref _passNameHandle);
             FreeHandle(ref _emptyStrHandle);
-            _mainCameraTag = _passName = _emptyStr = IntPtr.Zero;
+            _passName = _emptyStr = IntPtr.Zero;
         }
 
         internal static void Arm(string baseName, int difficulty)
@@ -134,19 +135,26 @@ namespace InFalsusChartLoader
             _activeGameScene = gameScene;
             _active = _pending;
             ClearHold();
+            if (_active == null) return;
+
+            PrepareBlit();
+            if (_blitPassIndex < 0 || _sentinelMaterial == IntPtr.Zero)
+                Diagnostics.Error("shader blit pipeline is not ready");
         }
 
         internal static void Hold()
         {
             if (_active == null) return;
+            double clock = ChartClock();
+            if (double.IsNaN(clock)) return;
             _held = true;
             _rewound = false;
-            _heldClock = ChartClock();
+            _heldClock = clock;
         }
 
         internal static void OnGameSceneDestroy(IntPtr gameScene)
         {
-            if (gameScene != IntPtr.Zero && _activeGameScene != IntPtr.Zero && gameScene != _activeGameScene)
+            if (_activeGameScene != IntPtr.Zero && gameScene != _activeGameScene)
                 return;
 
             _active = null;
@@ -161,22 +169,13 @@ namespace InFalsusChartLoader
             _heldClock = double.NaN;
         }
 
-        private static bool Attach<T>(IntPtr target, IntPtr detour, out NativeHook<T> slot, out T tramp) where T : Delegate
-        {
-            byte[] before = Hooks.Prologue(target);
-            slot = new NativeHook<T> { Target = target, Detour = detour };
-            slot.Attach();
-            tramp = slot.Trampoline;
-            return Hooks.Patched(target, before);
-        }
-
         private static bool ResolveFunctions()
         {
             if (GameSchema.AnalogGlitchRecordRg == IntPtr.Zero ||
                 GameSchema.CmdDrawProcedural7 == IntPtr.Zero ||
                 GameSchema.ContextGetCameraData == IntPtr.Zero ||
                 GameSchema.ContextGetResourceData == IntPtr.Zero ||
-                GameSchema.CameraCompareTag == IntPtr.Zero ||
+                GameSchema.CamDataIsPreviewCamera == IntPtr.Zero ||
                 GameSchema.ResourceIsBackBuffer == IntPtr.Zero ||
                 GameSchema.ResourceGetActiveColor == IntPtr.Zero ||
                 GameSchema.ResourceSetCameraColor == IntPtr.Zero ||
@@ -185,8 +184,16 @@ namespace InFalsusChartLoader
                 GameSchema.BlitParamsCtor == IntPtr.Zero ||
                 GameSchema.RgAddBlitPass == IntPtr.Zero ||
                 GameSchema.BlitterGetMaterial == IntPtr.Zero ||
+                GameSchema.BlitterPassIndicesField == IntPtr.Zero ||
+                GameSchema.BlitterBilinearPassEnum < 0 ||
+                GameSchema.ObjectSetHideFlags == IntPtr.Zero ||
+                GameSchema.HideFlagsHideAndDontSave < 0 ||
+                GameSchema.GameSceneEngineField == IntPtr.Zero ||
+                GameSchema.EngineClockMethod == IntPtr.Zero ||
                 GameSchema.RraInstanceField == IntPtr.Zero ||
                 GameSchema.RraAnalogGlitchFieldOffset < 0 ||
+                GameSchema.CameraGetMain == IntPtr.Zero ||
+                GameSchema.AnalogGlitchPassEventOffset < 0 ||
                 GameSchema.AnalogGlitchPassFieldOffset < 0 ||
                 GameSchema.CamDataCameraOffset < 0 ||
                 GameSchema.CamDataDescriptorOffset < 0 ||
@@ -198,12 +205,12 @@ namespace InFalsusChartLoader
                 GameSchema.WrapClamp < 0)
                 return false;
 
+            _engineClockInfo = GameSchema.EngineClockMethod;
+            _engineClockFn = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr, double>)GameSchema.CodeOf(_engineClockInfo);
             _getCameraDataFn = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr>)GameSchema.CodeOf(GameSchema.ContextGetCameraData);
             _getResourceDataFn = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr>)GameSchema.CodeOf(GameSchema.ContextGetResourceData);
-            _getIsPreviewCameraFn = GameSchema.CamDataIsPreviewCamera != IntPtr.Zero
-                ? (delegate* unmanaged[Cdecl]<IntPtr, IntPtr, byte>)GameSchema.CodeOf(GameSchema.CamDataIsPreviewCamera)
-                : null;
-            _compareTagFn = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, byte>)GameSchema.CodeOf(GameSchema.CameraCompareTag);
+            _getIsPreviewCameraFn = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr, byte>)GameSchema.CodeOf(GameSchema.CamDataIsPreviewCamera);
+            _getMainCameraFn = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr>)GameSchema.CodeOf(GameSchema.CameraGetMain);
             _getIsBackBufferFn = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr, byte>)GameSchema.CodeOf(GameSchema.ResourceIsBackBuffer);
             _getActiveColorFn = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, IntPtr>)GameSchema.CodeOf(GameSchema.ResourceGetActiveColor);
             _setCameraColorFn = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, void>)GameSchema.CodeOf(GameSchema.ResourceSetCameraColor);
@@ -212,13 +219,16 @@ namespace InFalsusChartLoader
             _blitParamsCtorFn = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, IntPtr, int, IntPtr, void>)GameSchema.CodeOf(GameSchema.BlitParamsCtor);
             _addBlitPassFn = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, byte, IntPtr, int, IntPtr, IntPtr>)GameSchema.CodeOf(GameSchema.RgAddBlitPass);
             _getBlitMatFn = (delegate* unmanaged[Cdecl]<int, byte, IntPtr, IntPtr>)GameSchema.CodeOf(GameSchema.BlitterGetMaterial);
+            _setHideFlagsFn = (delegate* unmanaged[Cdecl]<IntPtr, int, IntPtr, void>)GameSchema.CodeOf(GameSchema.ObjectSetHideFlags);
 
-            return _getCameraDataFn != null && _getResourceDataFn != null &&
-                   _compareTagFn != null && _getIsBackBufferFn != null &&
+            return _engineClockFn != null &&
+                   _getCameraDataFn != null && _getResourceDataFn != null &&
+                   _getIsPreviewCameraFn != null && _getMainCameraFn != null &&
+                   _getIsBackBufferFn != null &&
                    _getActiveColorFn != null && _setCameraColorFn != null &&
                    _setDepthBitsFn != null && _createRgTexFn != null &&
                    _blitParamsCtorFn != null && _addBlitPassFn != null &&
-                   _getBlitMatFn != null;
+                   _getBlitMatFn != null && _setHideFlagsFn != null;
         }
 
         private static IntPtr TargetLayer5Pass()
@@ -231,63 +241,62 @@ namespace InFalsusChartLoader
             int len = RuntimeOffsets.ArrayLength(arr);
             if (len <= 0) return IntPtr.Zero;
 
-            IntPtr lastFeature = Memory.Ptr(arr + RuntimeOffsets.ArrayDataOffset + (len - 1) * IntPtr.Size);
-            if (!Memory.LooksLikeObject(lastFeature)) return IntPtr.Zero;
-
-            IntPtr pass = Memory.Ptr(lastFeature + GameSchema.AnalogGlitchPassFieldOffset);
-            if (!Memory.LooksLikeObject(pass)) return IntPtr.Zero;
+            IntPtr bestPass = IntPtr.Zero;
+            int bestEvent = int.MinValue;
+            for (int i = 0; i < len; i++)
+            {
+                IntPtr feature = Memory.Ptr(arr + RuntimeOffsets.ArrayDataOffset + i * IntPtr.Size);
+                if (!Memory.LooksLikeObject(feature)) continue;
+                IntPtr pass = Memory.Ptr(feature + GameSchema.AnalogGlitchPassFieldOffset);
+                if (!Memory.LooksLikeObject(pass)) continue;
+                int ev = Memory.I32(feature + GameSchema.AnalogGlitchPassEventOffset);
+                if (ev >= bestEvent)
+                {
+                    bestEvent = ev;
+                    bestPass = pass;
+                }
+            }
+            if (bestPass == IntPtr.Zero) return IntPtr.Zero;
 
             _cachedAccessInstance = inst;
-            _targetPass = pass;
-            return pass;
+            _targetPass = bestPass;
+            return bestPass;
         }
 
         private static double ChartClock()
         {
-            if (GameSchema.GameSceneEngineField == IntPtr.Zero) return double.NaN;
-            if (_engineClockFn == null)
-            {
-                _engineClockInfo = GameSchema.EngineClockMethod;
-                IntPtr code = GameSchema.CodeOf(_engineClockInfo);
-                if (code == IntPtr.Zero) return double.NaN;
-                _engineClockFn = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr, double>)code;
-            }
-
             IntPtr engine = RuntimeOffsets.ReadStaticPtr(GameSchema.GameSceneEngineField);
             if (!Memory.LooksLikeObject(engine)) return double.NaN;
             return _engineClockFn(engine, _engineClockInfo);
         }
 
-        private static bool EnsureRuntimeObjects()
+        /// <summary>Pre-resolves the URP Blitter pass index and sentinel material after URP initializes.</summary>
+        internal static void PrepareBlit()
         {
-            if (_mainCameraTag == IntPtr.Zero)
+            if (_getBlitMatFn == null) return;
+
+            if (_blitPassIndex < 0)
             {
-                _mainCameraTag = IL2CPP.ManagedStringToIl2Cpp("MainCamera");
-                Root(ref _mainCameraTagHandle, _mainCameraTag);
+                IntPtr passMap = RuntimeOffsets.ReadStaticPtr(GameSchema.BlitterPassIndicesField);
+                if (GameSchema.BlitterBilinearPassEnum >= RuntimeOffsets.ArrayLength(passMap)) return;
+                _blitPassIndex = Memory.I32(passMap + RuntimeOffsets.ArrayDataOffset +
+                                            GameSchema.BlitterBilinearPassEnum * sizeof(int));
+                if (_blitPassIndex < 0) return;
             }
-            if (_passName == IntPtr.Zero)
-            {
-                _passName = IL2CPP.ManagedStringToIl2Cpp("IFCL Shader");
-                Root(ref _passNameHandle, _passName);
-            }
-            if (_emptyStr == IntPtr.Zero)
-            {
-                _emptyStr = IL2CPP.ManagedStringToIl2Cpp(string.Empty);
-                Root(ref _emptyStrHandle, _emptyStr);
-            }
+
             if (_sentinelMaterial != IntPtr.Zero && JacketFactory.IsAlive(_sentinelMaterial))
-                return true;
+                return;
 
             IntPtr blitMat = _getBlitMatFn(GameSchema.TexDimTex2D, 0, GameSchema.BlitterGetMaterial);
-            if (!Memory.LooksLikeObject(blitMat)) return false;
+            if (!Memory.LooksLikeObject(blitMat)) return;
 
             IntPtr clone = JacketFactory.CloneFrom(blitMat, out _);
-            if (clone == IntPtr.Zero) return false;
+            if (clone == IntPtr.Zero) return;
 
+            _setHideFlagsFn(clone, GameSchema.HideFlagsHideAndDontSave, GameSchema.ObjectSetHideFlags);
             FreeHandle(ref _sentinelHandle);
             _sentinelMaterial = clone;
             Root(ref _sentinelHandle, clone);
-            return true;
         }
 
         [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
@@ -319,11 +328,7 @@ namespace InFalsusChartLoader
 
             if (_held)
             {
-                if (double.IsNaN(_heldClock))
-                {
-                    _heldClock = clock;
-                }
-                else if (clock < _heldClock)
+                if (clock < _heldClock)
                 {
                     _rewound = true;
                     clock = _heldClock;
@@ -338,32 +343,21 @@ namespace InFalsusChartLoader
                 }
             }
 
-            IntPtr camData = _getCameraDataFn(frameData, GameSchema.ContextGetCameraData);
-            IntPtr resData = _getResourceDataFn(frameData, GameSchema.ContextGetResourceData);
-            if (!Memory.LooksLikeObject(camData) || !Memory.LooksLikeObject(resData)) return;
-
-            if (_getIsPreviewCameraFn != null && _getIsPreviewCameraFn(camData, GameSchema.CamDataIsPreviewCamera) != 0)
-                return;
-            if (_getIsBackBufferFn(resData, GameSchema.ResourceIsBackBuffer) != 0)
-                return;
-
-            if (!EnsureRuntimeObjects()) return;
-
-            IntPtr camera = Memory.Ptr(camData + GameSchema.CamDataCameraOffset);
-            if (!Memory.LooksLikeObject(camera)) return;
-            if (_compareTagFn(camera, _mainCameraTag, GameSchema.CameraCompareTag) == 0) return;
+            if (_activeIndices.Length < passes.Length)
+            {
+                _activeIndices = new int[passes.Length];
+                _activeParams = new ShaderD3D11.ShaderParams[passes.Length];
+                _fifo = new int[passes.Length];
+            }
 
             int activeCount = 0;
-            int* activeIndices = stackalloc int[MaxActivePerFrame];
-            ShaderD3D11.ShaderParams* activeParams = stackalloc ShaderD3D11.ShaderParams[MaxActivePerFrame];
-
-            for (int i = 0; i < passes.Length && activeCount < MaxActivePerFrame; i++)
+            for (int i = 0; i < passes.Length; i++)
             {
                 if (!passes[i].Track.Evaluate(clock, out float val, out float prog, out float dur, out float local))
                     continue;
 
-                activeIndices[activeCount] = i;
-                activeParams[activeCount] = new ShaderD3D11.ShaderParams
+                _activeIndices[activeCount] = i;
+                _activeParams[activeCount] = new ShaderD3D11.ShaderParams
                 {
                     Time = (float)clock,
                     Value = val,
@@ -375,6 +369,21 @@ namespace InFalsusChartLoader
             }
 
             if (activeCount == 0) return;
+
+            IntPtr camData = _getCameraDataFn(frameData, GameSchema.ContextGetCameraData);
+            IntPtr resData = _getResourceDataFn(frameData, GameSchema.ContextGetResourceData);
+            if (!Memory.LooksLikeObject(camData) || !Memory.LooksLikeObject(resData)) return;
+
+            if (_getIsPreviewCameraFn(camData, GameSchema.CamDataIsPreviewCamera) != 0)
+                return;
+            if (_getIsBackBufferFn(resData, GameSchema.ResourceIsBackBuffer) != 0)
+                return;
+
+            IntPtr mainCamera = _getMainCameraFn(GameSchema.CameraGetMain);
+            IntPtr camera = Memory.Ptr(camData + GameSchema.CamDataCameraOffset);
+            if (!Memory.LooksLikeObject(camera) || camera != mainCamera) return;
+
+            if (_blitPassIndex < 0 || _sentinelMaterial == IntPtr.Zero) return;
 
             int handleSize = GameSchema.TextureHandleSize;
             int rtdSize = GameSchema.RtdSize;
@@ -397,11 +406,11 @@ namespace InFalsusChartLoader
                 _createRgTexFn((IntPtr)dstHandle, renderGraph, (IntPtr)rtdBuf, _passName, 0,
                                GameSchema.FilterBilinear, GameSchema.WrapClamp, GameSchema.UrpCreateRgTexture);
 
-                int slot = ShaderD3D11.StageSlot(passes[activeIndices[a]].Shader, in activeParams[a]);
-                Fifo[_fifoTail++] = slot;
+                int slot = ShaderD3D11.StageSlot(passes[_activeIndices[a]].Shader, in _activeParams[a]);
+                _fifo[_fifoTail++] = slot;
 
                 new Span<byte>(blitBuf, blitSize).Clear();
-                _blitParamsCtorFn((IntPtr)blitBuf, (IntPtr)srcHandle, (IntPtr)dstHandle, _sentinelMaterial, 1,
+                _blitParamsCtorFn((IntPtr)blitBuf, (IntPtr)srcHandle, (IntPtr)dstHandle, _sentinelMaterial, _blitPassIndex,
                                   GameSchema.BlitParamsCtor);
                 _addBlitPassFn(renderGraph, (IntPtr)blitBuf, _passName, 0, _emptyStr, 0, GameSchema.RgAddBlitPass);
 
@@ -415,10 +424,11 @@ namespace InFalsusChartLoader
         private static void DrawProceduralDetour(IntPtr self, IntPtr matrix, IntPtr material, int shaderPass,
                                                  int topology, int vertexCount, int instanceCount, IntPtr props, IntPtr methodInfo)
         {
-            if (material != IntPtr.Zero && material == _sentinelMaterial && _fifoHead < _fifoTail)
+            if (!Hooks.Faulted && material != IntPtr.Zero && material == _sentinelMaterial && _fifoHead < _fifoTail)
             {
-                int slot = Fifo[_fifoHead++];
-                instanceCount = unchecked((int)(ShaderD3D11.MagicTag | (uint)slot));
+                int slot = _fifo[_fifoHead++];
+                ShaderD3D11.SetSlotInstanceCount(slot, (uint)instanceCount);
+                instanceCount = ShaderD3D11.TagBit | slot;
             }
 
             _drawProcTramp(self, matrix, material, shaderPass, topology, vertexCount, instanceCount, props, methodInfo);
